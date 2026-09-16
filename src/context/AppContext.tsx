@@ -274,6 +274,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       console.log(`[PauseFlow][TRACE] stage=PROGRESS_CALCULATED waterCompleted=${todayWaterLogs.length} screenCompleted=${todayScreenLogs.length}`);
+
+      if (backgroundScheduler.syncCompletedEvents && todayEvents.length > 0) {
+        const completedList = todayEvents.filter((e) => e.status === 'completed').map((e) => ({
+          eventId: e.id,
+          category: e.type,
+          type: e.type,
+          userId,
+          status: 'completed',
+          scheduledAt: e.scheduled_at,
+          completedAt: e.completed_at,
+          timestamp: new Date(e.completed_at || e.created_at).getTime(),
+          scheduledTimestamp: new Date(e.scheduled_at || e.completed_at || e.created_at).getTime(),
+        }));
+        if (completedList.length > 0) {
+          backgroundScheduler.syncCompletedEvents(userId, completedList).catch(() => {});
+        }
+      }
     } catch (err) {
       console.warn('[AppContext] Could not restore today events from reminderService:', err);
     }
@@ -532,6 +549,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 1. Reactive Real-Time Device Clock Pulse & Sleep/Wake Detection + App Resume Cloud Sync
   useEffect(() => {
     const handleTimeSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const now = Date.now();
       setCurrentDeviceTimestamp(now);
 
@@ -1294,7 +1312,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const activeUserId = currentUser?.id || (await authService.getCurrentUser())?.id || '';
       if (activeUserId && status === 'completed') {
-        await reminderService.recordCompleted(activeUserId, 'water', id, undefined, new Date().toISOString());
+        const completedIso = new Date().toISOString();
+        await reminderService.recordCompleted(activeUserId, 'water', id, undefined, completedIso);
+        if (backgroundScheduler.syncCompletedEvents) {
+          backgroundScheduler.syncCompletedEvents(activeUserId, [{
+            eventId: id,
+            category: 'water',
+            type: 'water',
+            userId: activeUserId,
+            status: 'completed',
+            completedAt: completedIso,
+            time: slotTime,
+            date: todayStr,
+            timestamp: Date.now(),
+            scheduledTimestamp: scheduledTimestamp || Date.now(),
+          }]).catch(() => {});
+        }
       }
     } catch (err) {
       console.warn('[AppContext] Failed to record water event in reminderService:', err);
@@ -1355,7 +1388,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const activeUserId = currentUser?.id || (await authService.getCurrentUser())?.id || '';
       if (activeUserId && status === 'completed') {
-        await reminderService.recordCompleted(activeUserId, 'look_outside', id, undefined, new Date().toISOString());
+        const completedIso = new Date().toISOString();
+        await reminderService.recordCompleted(activeUserId, 'look_outside', id, undefined, completedIso);
+        if (backgroundScheduler.syncCompletedEvents) {
+          backgroundScheduler.syncCompletedEvents(activeUserId, [{
+            eventId: id,
+            category: 'look_outside',
+            type: 'look_outside',
+            userId: activeUserId,
+            status: 'completed',
+            completedAt: completedIso,
+            time: slotTime,
+            date: todayStr,
+            timestamp: Date.now(),
+            scheduledTimestamp: scheduledTimestamp || Date.now(),
+          }]).catch(() => {});
+        }
       }
     } catch (err) {
       console.warn('[AppContext] Failed to record screen break event in reminderService:', err);
@@ -1695,12 +1743,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     backgroundScheduler.syncUserSchedule(currentUserId, scheduledList);
+
+    // Persist full user schedule configuration to native layer for independent background replenishment
+    if (backgroundScheduler.syncUserScheduleConfig) {
+      backgroundScheduler.syncUserScheduleConfig(currentUserId, {
+        waterConfig,
+        screenBreakConfig,
+        pauseState,
+        generalSettings,
+        notificationSettings,
+        accountCreatedAt: currentUser?.created_at,
+        timeZone: currentUser?.timezone || generalSettings?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+      });
+    }
   }, [
     waterConfig,
     screenBreakConfig,
     pauseState,
-    notificationSettings.enabled,
+    generalSettings,
+    notificationSettings,
     currentUser?.id,
+    currentUser?.created_at,
+    currentUser?.timezone,
     authState,
   ]);
 
@@ -1847,12 +1911,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (currentUser?.id) {
             androidScheduler.reconcileDeliveredReminders(currentUser.id, currentUser?.created_at, generalSettings.timezone);
 
-            // Event-driven foreground periodic check (every 15s) to guarantee reconciliation while app stays open
+            // Fallback foreground periodic check (every 60s when active) to guarantee reconciliation while app stays open
             foregroundInterval = setInterval(() => {
-              if (currentUser?.id) {
+              if (currentUser?.id && typeof document !== 'undefined' && !document.hidden) {
                 androidScheduler.reconcileDeliveredReminders(currentUser.id, currentUser?.created_at, generalSettings.timezone);
               }
-            }, 15000);
+            }, 60000);
           }
         } catch (err) {
           console.warn('[PauseFlow][Bridge] Could not register notification listeners:', err);

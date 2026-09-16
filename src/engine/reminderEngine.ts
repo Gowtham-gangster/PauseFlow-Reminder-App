@@ -297,7 +297,7 @@ export class ReminderEngineService {
         }
       }
 
-      // 3. Daily Summary Alarm for target day (fires at the end of the day's active schedule)
+      // 3. Daily Summary Alarm for target day (fires at maxEnd + 1 minute after active schedule window finishes)
       const isWaterActiveOnDay = waterConfig.enabled && waterActiveDays.includes(targetDayOfWeek);
       const isScreenActiveOnDay = screenConfig.enabled && screenActiveDays.includes(targetDayOfWeek);
 
@@ -316,11 +316,16 @@ export class ReminderEngineService {
           targetSummaryMinutes = (isNaN(sH) ? 18 : sH) * 60 + (isNaN(sM) ? 0 : sM);
         }
 
-        const summaryDate = new Date(targetDate);
-        summaryDate.setHours(Math.floor(targetSummaryMinutes / 60), targetSummaryMinutes % 60, 0, 0);
+        const finalizedMinutes = targetSummaryMinutes + 1;
+        const endHour = Math.floor(finalizedMinutes / 60);
+        const endMin = finalizedMinutes % 60;
 
-        if (summaryDate.getTime() > currentTimestamp + 2000) {
-          const summarySlotId = `daily_summary:${dateStr}`;
+        const summaryDate = new Date(targetDate);
+        summaryDate.setHours(endHour, endMin, 0, 0);
+
+        if (summaryDate.getTime() >= currentTimestamp) {
+          const summaryTimeStr = `${String(endHour).padStart(2, '0')}:${String(endMin).padStart(2, '0')}`;
+          const summarySlotId = `daily_summary:${dateStr}:${summaryTimeStr}`;
           rollingNotifications.push({
             id: summarySlotId,
             category: 'daily_summary',
@@ -401,9 +406,8 @@ export class ReminderEngineService {
             break;
           }
 
-          // STRICT REQUIREMENT: Candidate MUST be in the future (strictly > currentTimestamp + 1000ms)
-          // Never return a past timestamp or a timestamp that was due in a previous session
-          if (candidateTimestamp > currentTimestamp + 1000) {
+          // Candidate is in current or future slot
+          if (candidateTimestamp >= currentTimestamp) {
             const candidateDate = new Date(candidateTimestamp);
             const candM = candidateDate.getHours() * 60 + candidateDate.getMinutes();
 
@@ -538,8 +542,8 @@ export class ReminderEngineService {
 
         if (existing && existing.status === 'completed') {
           waterSlots.push({ ...existing, id: slotId, time: occ.timeString });
-        } else if (occ.timestamp <= currentTimestamp) {
-          // Past occurrence without recorded completion is marked 'missed'
+        } else if (occ.timestamp < currentTimestamp) {
+          // Strictly past occurrence without recorded completion is marked 'missed'
           waterSlots.push({
             id: slotId,
             time: occ.timeString,
@@ -547,7 +551,7 @@ export class ReminderEngineService {
             status: 'missed',
           });
         } else {
-          // Future occurrence is 'pending'
+          // Current or future occurrence is 'pending'
           waterSlots.push({
             id: slotId,
             time: occ.timeString,
@@ -564,10 +568,10 @@ export class ReminderEngineService {
       waterTotalCount = waterSlots.length;
 
       if (!isCurrentlyPaused) {
-        // Next slot is strictly the first upcoming future occurrence (> currentTimestamp + 1000ms) with pending status
+        // Next slot is strictly the first upcoming occurrence (>= currentTimestamp) with pending status
         nextWaterSlot =
           waterSlots.find((slot) => {
-            return slot.scheduledTimestamp > currentTimestamp + 1000 && slot.status === 'pending';
+            return slot.scheduledTimestamp >= currentTimestamp && slot.status === 'pending';
           }) || null;
       }
     }
@@ -619,8 +623,8 @@ export class ReminderEngineService {
 
         if (existing && existing.status === 'completed') {
           screenSlots.push({ ...existing, id: slotId, time: occ.timeString });
-        } else if (occ.timestamp <= currentTimestamp) {
-          // Past occurrence without recorded completion is marked 'missed'
+        } else if (occ.timestamp < currentTimestamp) {
+          // Strictly past occurrence without recorded completion is marked 'missed'
           screenSlots.push({
             id: slotId,
             time: occ.timeString,
@@ -629,7 +633,7 @@ export class ReminderEngineService {
             status: 'missed',
           });
         } else {
-          // Future occurrence is 'pending'
+          // Current or future occurrence is 'pending'
           screenSlots.push({
             id: slotId,
             time: occ.timeString,
@@ -648,10 +652,10 @@ export class ReminderEngineService {
       screenBreakMinutesCompleted = screenCompletedCount * breakDuration;
 
       if (!isCurrentlyPaused) {
-        // Next slot is strictly the first upcoming future occurrence (> currentTimestamp + 1000ms) with pending status
+        // Next slot is strictly the first upcoming occurrence (>= currentTimestamp) with pending status
         nextScreenSlot =
           screenSlots.find((slot) => {
-            return slot.scheduledTimestamp > currentTimestamp + 1000 && slot.status === 'pending';
+            return slot.scheduledTimestamp >= currentTimestamp && slot.status === 'pending';
           }) || null;
       }
     }

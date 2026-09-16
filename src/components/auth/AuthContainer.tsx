@@ -465,7 +465,7 @@ export const AuthContainer: React.FC<AuthContainerProps> = ({
 
           {/* 4. Action Buttons (Primary Sign Up, Secondary Login) */}
           <div className="space-y-3 w-full pt-1">
-            {/* PRIMARY CTA: Create your account */}
+            {/* PRIMARY CTA: Create Account */}
             <button
               onClick={() => {
                 clearMessages();
@@ -473,11 +473,11 @@ export const AuthContainer: React.FC<AuthContainerProps> = ({
               }}
               className="w-full h-[52px] sm:h-[56px] rounded-xl bg-gradient-to-r from-sky-500 via-sky-400 to-teal-400 hover:from-sky-400 hover:to-teal-300 text-slate-950 font-bold text-[15px] sm:text-[16px] flex items-center justify-center gap-2.5 shadow-lg shadow-sky-500/25 hover:shadow-sky-500/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.99] transition-all duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-sky-400 group"
             >
-              <span>Create your account</span>
+              <span>Create Account</span>
               <ArrowRight className="w-4 h-4 text-slate-950 transition-transform group-hover:translate-x-1" />
             </button>
 
-            {/* SECONDARY CTA: Log in */}
+            {/* SECONDARY CTA: Login */}
             <button
               onClick={() => {
                 clearMessages();
@@ -485,7 +485,7 @@ export const AuthContainer: React.FC<AuthContainerProps> = ({
               }}
               className="w-full h-[52px] sm:h-[56px] rounded-xl bg-[#17202d]/80 hover:bg-[#1f2b3c] border border-slate-700/70 hover:border-slate-600 text-slate-200 hover:text-white font-semibold text-[15px] sm:text-[16px] flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-slate-400 active:scale-[0.99]"
             >
-              Log in
+              Login
             </button>
           </div>
         </main>

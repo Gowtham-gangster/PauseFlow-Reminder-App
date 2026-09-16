@@ -99,6 +99,28 @@ function getPreloadPath() {
   return candidates[0];
 }
 
+function getAppIcon() {
+  const candidates = [
+    path.join(__dirname, 'icon.ico'),
+    path.join(__dirname, 'appIcon.png'),
+    path.join(app.getAppPath(), 'desktop', 'icon.ico'),
+    path.join(app.getAppPath(), 'desktop', 'appIcon.png'),
+    path.join(process.resourcesPath, 'app.asar', 'desktop', 'icon.ico'),
+    path.join(process.resourcesPath, 'app.asar', 'desktop', 'appIcon.png'),
+    path.join(process.resourcesPath, 'desktop', 'icon.ico'),
+    path.join(process.resourcesPath, 'desktop', 'appIcon.png'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (!img.isEmpty()) return img;
+      }
+    } catch (_) {}
+  }
+  return undefined;
+}
+
 function getTrayIcon() {
   const candidates = [
     path.join(__dirname, 'trayIcon.png'),
@@ -115,9 +137,9 @@ function getTrayIcon() {
     } catch (_) {}
   }
 
-  // Failsafe embedded 32x32 RGBA icon
+  // Failsafe embedded 32x32 PauseFlow RGBA icon
   const rawPng = Buffer.from(
-    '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',
+    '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',
     'base64'
   );
   return nativeImage.createFromBuffer(rawPng);
@@ -271,11 +293,20 @@ class NativeBackgroundScheduler {
     this.todayCompletedWater = [];
     this.todayCompletedScreen = [];
     this.lastActiveDay = new Date().toISOString().split('T')[0];
+    this.midnightTimer = null;
 
-    // Midnight rollover monitor
-    setInterval(() => {
+    // Exact event-driven midnight rollover timer (zero continuous polling wakeups)
+    this.scheduleMidnightRollover();
+  }
+
+  scheduleMidnightRollover() {
+    if (this.midnightTimer) clearTimeout(this.midnightTimer);
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2); // 2 seconds past midnight
+    const delay = Math.max(1000, tomorrow.getTime() - now.getTime());
+    this.midnightTimer = setTimeout(() => {
       const currentDay = new Date().toISOString().split('T')[0];
-      if (this.lastActiveDay && this.lastActiveDay !== currentDay) {
+      if (this.lastActiveDay !== currentDay) {
         console.log('[Native Scheduler] Date rolled over at midnight. Resetting daily slots.');
         this.firedSlots.clear();
         this.todayCompletedWater = [];
@@ -283,7 +314,8 @@ class NativeBackgroundScheduler {
         this.lastActiveDay = currentDay;
         this.reschedule();
       }
-    }, 60000);
+      this.scheduleMidnightRollover();
+    }, delay);
   }
 
   // Dynamic occurrence generator derived from device clock
@@ -536,14 +568,17 @@ let tray = null;
 const activeRemindersMap = new Map();
 const activeReminderTimersMap = new Map();
 
-function createMainWindow() {
+function createMainWindow(options = {}) {
+  const shouldShow = options.show !== undefined ? options.show : true;
+
   mainWindow = new BrowserWindow({
     width: 1040,
     height: 760,
     minWidth: 700,
     minHeight: 550,
     title: 'PauseFlow',
-    show: true,
+    icon: getAppIcon(),
+    show: shouldShow,
     backgroundColor: '#090d16',
     frame: true,
     autoHideMenuBar: true,
@@ -559,7 +594,7 @@ function createMainWindow() {
   mainWindow.setMenu(null);
   mainWindow.setMenuBarVisibility(false);
 
-  logToFile('[Electron] Main window created');
+  logToFile(`[Electron] Main window created (show=${shouldShow})`);
   loadAppFile(mainWindow, { mode: 'dashboard' });
 
   mainWindow.webContents.on('did-fail-load', (_e, errorCode, errorDescription) => {
@@ -693,6 +728,7 @@ function addActiveReminder(item) {
       y: displayBounds.y,
       width: displayBounds.width,
       height: displayBounds.height,
+      icon: getAppIcon(),
       resizable: false,
       movable: false,
       minimizable: false,
@@ -974,6 +1010,7 @@ function setupIpcHandlers() {
     app.setLoginItemSettings({
       openAtLogin: enable,
       openAsHidden: true,
+      args: ['--hidden'],
     });
     configStore.config.general.startOnStartup = enable;
     configStore.save(configStore.config);
@@ -996,7 +1033,7 @@ function setupIpcHandlers() {
       mainWindow.show();
       mainWindow.focus();
     } else {
-      createMainWindow();
+      createMainWindow({ show: true });
     }
     return { success: true };
   });
@@ -1110,7 +1147,7 @@ if (!gotTheLock) {
       mainWindow.show();
       mainWindow.focus();
     } else {
-      createMainWindow();
+      createMainWindow({ show: true });
     }
   });
 
@@ -1123,9 +1160,33 @@ if (!gotTheLock) {
     logToFile('[PauseFlow] Clearing transient reminder state');
     logToFile('[PauseFlow] Recalculating schedule from Date.now()');
 
-    createMainWindow();
+    const isStartupLaunch =
+      process.argv.includes('--hidden') ||
+      process.argv.includes('--background') ||
+      process.argv.includes('--minimized') ||
+      Boolean(app.getLoginItemSettings && app.getLoginItemSettings().wasOpenedAsHidden);
+
+    logToFile(`[PauseFlow] Startup launch check: isStartupLaunch=${isStartupLaunch}`);
+
+    createMainWindow({ show: !isStartupLaunch });
     createSystemTray();
     setupIpcHandlers();
+
+    // Ensure Windows Startup Registry entry (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) is registered
+    if (app.isPackaged || process.execPath.endsWith('PauseFlow.exe')) {
+      try {
+        const startOnStartup = configStore.config.general?.startOnStartup !== false;
+        app.setLoginItemSettings({
+          openAtLogin: startOnStartup,
+          openAsHidden: true,
+          args: ['--hidden'],
+        });
+        logToFile(`[PauseFlow] Synchronized Windows startup registry setting: openAtLogin=${startOnStartup}`);
+      } catch (err) {
+        logToFile('[PauseFlow] Failed to synchronize login item settings:', err);
+      }
+    }
+
     scheduler.reschedule();
     logToFile('[PauseFlow] Scheduler initialized');
     logToFile('[PauseFlow] Ready');

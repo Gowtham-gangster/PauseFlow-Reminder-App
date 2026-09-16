@@ -17,6 +17,10 @@ export interface PauseFlowNativePluginInterface {
       durationSeconds: number;
     }>;
   }): Promise<{ scheduledCount: number; canScheduleExactAlarms?: boolean }>;
+  updateUserScheduleConfig(options: {
+    userId: string;
+    config: any;
+  }): Promise<{ scheduledCount: number; canScheduleExactAlarms?: boolean }>;
   cancelExactReminderAlarms(options?: { userId?: string }): Promise<void>;
   checkExactAlarmPermission(): Promise<{
     canScheduleExactAlarms: boolean;
@@ -53,6 +57,23 @@ export interface PauseFlowNativePluginInterface {
     error?: string;
   }>;
   clearDeliveredReminders(options?: { userId?: string }): Promise<void>;
+  syncCompletedEvents(options: {
+    userId: string;
+    events: Array<{
+      eventId: string;
+      category: string;
+      type?: string;
+      userId: string;
+      date?: string;
+      time?: string;
+      scheduledAt?: string;
+      completedAt?: string;
+      deliveredAt?: string;
+      status?: string;
+      timestamp?: number;
+      scheduledTimestamp?: number;
+    }>;
+  }): Promise<{ syncedCount: number; totalCount: number }>;
   getNativeDiagnostics(): Promise<{
     platform: string;
     sdkInt: number;
@@ -245,6 +266,28 @@ class AndroidSchedulerService {
     console.log(`[AndroidScheduler] Resuming reminders for user ${userId || 'anonymous'}...`);
   }
 
+  async syncUserScheduleConfig(userId: string, config: any): Promise<{ scheduledCount: number; error: string | null }> {
+    await this.initChannels();
+    if (!userId || userId === 'default_user' || userId === 'local_user') {
+      await this.cancelAllReminders();
+      return { scheduledCount: 0, error: 'Cannot configure scheduler for unauthenticated user' };
+    }
+
+    try {
+      const res = await PauseFlowNative.updateUserScheduleConfig({ userId, config });
+      this.lastScheduledAt = Date.now();
+      this.lastSchedulingResult = `Configured and scheduled ${res.scheduledCount} native alarms`;
+      this.lastSchedulingError = null;
+      console.log(`[PauseFlow][Alarm] Native schedule config synced for user=${userId}. Scheduled count=${res.scheduledCount}`);
+      return { scheduledCount: res.scheduledCount, error: null };
+    } catch (e: any) {
+      const errMsg = `Native schedule config sync failure: ${e?.message || e}`;
+      this.lastSchedulingError = errMsg;
+      console.error('[PauseFlow][Config]', errMsg, e);
+      return { scheduledCount: 0, error: errMsg };
+    }
+  }
+
   private lastScheduledFingerprint = '';
 
   async scheduleAllReminders(notifications: ScheduledNotification[], force = false): Promise<{
@@ -415,6 +458,39 @@ class AndroidSchedulerService {
     }
 
     return reconciledCount;
+  }
+
+  /**
+   * Synchronizes completed reminder events to native Android SharedPreferences
+   * so the background Daily Summary notification always has the authoritative completed totals.
+   */
+  async syncCompletedEvents(
+    userId: string,
+    events: Array<{
+      eventId: string;
+      category: string;
+      type?: string;
+      userId: string;
+      date?: string;
+      time?: string;
+      scheduledAt?: string;
+      completedAt?: string;
+      deliveredAt?: string;
+      status?: string;
+      timestamp?: number;
+      scheduledTimestamp?: number;
+    }>
+  ): Promise<{ syncedCount: number; totalCount: number }> {
+    if (!userId || userId === 'default_user' || userId === 'local_user' || !events || events.length === 0) {
+      return { syncedCount: 0, totalCount: 0 };
+    }
+    try {
+      const res = await PauseFlowNative.syncCompletedEvents({ userId, events });
+      return res || { syncedCount: 0, totalCount: 0 };
+    } catch (e) {
+      console.warn('[AndroidScheduler] syncCompletedEvents error:', e);
+      return { syncedCount: 0, totalCount: 0 };
+    }
   }
 
   /**

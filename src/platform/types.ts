@@ -41,6 +41,8 @@ export interface INotificationService {
 export interface IBackgroundSchedulerService {
   scheduleLocalNotifications(notifications: ScheduledNotification[]): Promise<void>;
   syncUserSchedule(userId: string, notifications: ScheduledNotification[]): Promise<void>;
+  syncUserScheduleConfig?(userId: string, config: any): Promise<void>;
+  syncCompletedEvents?(userId: string, events: any[]): Promise<void>;
   cancelUserSchedule(userId: string): Promise<void>;
   cancelAllNotifications(): Promise<void>;
   pause(minutes: number | 'tomorrow'): Promise<void>;

@@ -83,15 +83,28 @@ class SystemLifecycleService implements ISystemLifecycleService {
   }
 
   public onMidnightRollover(callback: () => void): () => void {
-    const interval = setInterval(() => {
-      const current = new Date().toISOString().split('T')[0];
-      if (this.lastDateStr !== current) {
-        this.lastDateStr = current;
-        callback();
-      }
-    }, 30000);
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    return () => clearInterval(interval);
+    const scheduleNextMidnight = () => {
+      const now = new Date();
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2);
+      const delay = Math.max(1000, tomorrow.getTime() - now.getTime());
+
+      timer = setTimeout(() => {
+        const current = new Date().toISOString().split('T')[0];
+        if (this.lastDateStr !== current) {
+          this.lastDateStr = current;
+          callback();
+        }
+        scheduleNextMidnight();
+      }, delay);
+    };
+
+    scheduleNextMidnight();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }
 }
 

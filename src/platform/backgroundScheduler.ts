@@ -19,6 +19,16 @@ class WindowsBackgroundScheduler implements IBackgroundSchedulerService {
     }
   }
 
+  async syncUserScheduleConfig(_userId: string, config: any): Promise<void> {
+    const native = this.getNative();
+    if (native?.updateWaterConfig && config.waterConfig) {
+      await native.updateWaterConfig(config.waterConfig);
+    }
+    if (native?.updateScreenConfig && config.screenBreakConfig) {
+      await native.updateScreenConfig(config.screenBreakConfig);
+    }
+  }
+
   async cancelUserSchedule(userId: string): Promise<void> {
     const native = this.getNative();
     if (native?.cancelUserSchedule) {
@@ -61,6 +71,21 @@ class AndroidBackgroundScheduler implements IBackgroundSchedulerService {
     await androidScheduler.scheduleAllReminders(notifications);
   }
 
+  async syncUserScheduleConfig(userId: string, config: any): Promise<void> {
+    if (!userId || userId === 'default_user' || userId === 'local_user') {
+      await androidScheduler.cancelAllReminders();
+      return;
+    }
+    await androidScheduler.syncUserScheduleConfig(userId, config);
+  }
+
+  async syncCompletedEvents(userId: string, events: any[]): Promise<void> {
+    if (!userId || userId === 'default_user' || userId === 'local_user') {
+      return;
+    }
+    await androidScheduler.syncCompletedEvents(userId, events);
+  }
+
   async cancelUserSchedule(userId: string): Promise<void> {
     await androidScheduler.cancelAllReminders(userId);
   }
@@ -84,6 +109,8 @@ class WebBackgroundScheduler implements IBackgroundSchedulerService {
   }
 
   async syncUserSchedule(): Promise<void> {}
+
+  async syncUserScheduleConfig(): Promise<void> {}
 
   async cancelUserSchedule(): Promise<void> {}
 

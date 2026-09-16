@@ -30,7 +30,8 @@
     "npmRebuild": false,
     "asar": false,
     "directories": {
-      "output": "dist-electron"
+      "output": "dist-electron",
+      "buildResources": "public/build"
     },
     "files": [
       "index.cjs",
@@ -40,6 +41,7 @@
     ],
     "win": {
       "executableName": "PauseFlow",
+      "icon": "public/build/icons/pauseflow.ico",
       "target": [
         {
           "target": "nsis",
@@ -59,8 +61,7 @@
             "x64"
           ]
         }
-      ],
-      "icon": "desktop/icon.ico"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -71,7 +72,10 @@
       "shortcutName": "PauseFlow",
       "uninstallDisplayName": "PauseFlow Digital Wellness",
       "runAfterFinish": true,
-      "artifactName": "PauseFlow-Setup-${version}.${ext}"
+      "artifactName": "PauseFlow-Setup-${version}.${ext}",
+      "installerIcon": "public/build/icons/pauseflow.ico",
+      "uninstallerIcon": "public/build/icons/pauseflow.ico",
+      "installerHeaderIcon": "public/build/icons/pauseflow.ico"
     }
   },
   "dependencies": {
