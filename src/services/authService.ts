@@ -211,7 +211,15 @@ export class AuthService {
         }
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && (parsed.user || parsed.access_token)) {
+          if (
+            parsed &&
+            parsed.user &&
+            parsed.user.id &&
+            typeof parsed.user.id === 'string' &&
+            parsed.user.id.trim() !== '' &&
+            parsed.user.id !== 'default_user' &&
+            parsed.user.id !== 'local_user'
+          ) {
             return parsed as Session;
           }
         }
@@ -476,7 +484,16 @@ export class AuthService {
     // Step 3: No raw local session found -> Try official Supabase client getSession()
     try {
       const { data, error } = await supabase.auth.getSession();
-      if (!error && data.session && data.session.user) {
+      if (
+        !error &&
+        data.session &&
+        data.session.user &&
+        data.session.user.id &&
+        typeof data.session.user.id === 'string' &&
+        data.session.user.id.trim() !== '' &&
+        data.session.user.id !== 'default_user' &&
+        data.session.user.id !== 'local_user'
+      ) {
         console.log('[AUTH BOOT: SESSION FOUND (SUPABASE CLIENT)]');
         const user = this.toUserProfile(data.session.user);
 

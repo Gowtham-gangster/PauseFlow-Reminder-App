@@ -17,6 +17,9 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.lang.ref.WeakReference;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -31,6 +34,7 @@ public class PauseFlowNativePlugin extends Plugin {
     public static final String KEY_ACTIVE_USER_ID = "active_user_id";
     public static final String KEY_SCHEDULED_LIST = "scheduled_list";
     public static final String KEY_DELIVERED_LIST = "delivered_list";
+    public static final String KEY_COMPLETED_EVENTS = "completed_events_list";
 
     public static String getScheduledPrefsName(String userId) {
         if (userId == null || userId.trim().isEmpty() || "default_user".equals(userId) || "local_user".equals(userId)) {
@@ -179,9 +183,22 @@ public class PauseFlowNativePlugin extends Plugin {
                     continue;
                 }
 
-                if (scheduledTimestamp > now + 1000) {
+                if (scheduledTimestamp >= now) {
                     int requestCode = (eventId.hashCode() & 0x7fffffff);
                     String triggerStr = sdf.format(new java.util.Date(scheduledTimestamp));
+
+                    if ("daily_summary".equals(category) || (eventId != null && eventId.startsWith("daily_summary:"))) {
+                        long delay = scheduledTimestamp - now;
+                        Log.i(TAG, "[PauseFlow Daily Summary] date: " + item.optString("date") +
+                                   " | scheduled local date: " + item.optString("date") +
+                                   " | summary local time: " + item.optString("time") +
+                                   " | summary epoch: " + scheduledTimestamp +
+                                   " | current epoch: " + now +
+                                   " | delay: " + delay + "ms" +
+                                   " | PendingIntent identifier: " + eventId +
+                                   " | requestCode: " + requestCode +
+                                   " | AlarmManager registration result: REGISTERED_RTC_WAKEUP");
+                    }
 
                     Log.i(TAG, "[PauseFlow][TRACE] stage=ALARM_REGISTERED eventId=" + eventId + " userId=" + activeUserId + " triggerEpoch=" + scheduledTimestamp + " (" + triggerStr + ") requestCode=" + requestCode);
 
@@ -232,50 +249,62 @@ public class PauseFlowNativePlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void updateUserScheduleConfig(PluginCall call) {
+        try {
+            String activeUserId = call.getString("userId", "");
+            JSObject configObject = call.getObject("config");
+
+            if (activeUserId == null || activeUserId.trim().isEmpty() || "default_user".equals(activeUserId) || "local_user".equals(activeUserId)) {
+                Log.w(TAG, "[PauseFlow][SECURITY] stage=ANONYMOUS_SCHEDULER_BLOCKED reason=update_config_unauthenticated activeUserId=" + activeUserId);
+                call.reject("Cannot configure scheduler for unauthenticated or anonymous user");
+                return;
+            }
+
+            if (configObject == null) {
+                call.reject("config parameter is required");
+                return;
+            }
+
+            Context context = getContext();
+            JSONObject jsonConfig = new JSONObject(configObject.toString());
+
+            // 1. Persist user configuration in user-scoped SharedPreferences
+            boolean saved = PauseFlowScheduleManager.saveUserConfig(context, activeUserId, jsonConfig);
+            if (!saved) {
+                call.reject("Failed to persist user schedule configuration");
+                return;
+            }
+
+            // 2. Schedule rolling multi-day exact alarms natively
+            int scheduledCount = PauseFlowScheduleManager.scheduleRollingAlarms(context, activeUserId, 3);
+
+            boolean canSchedule = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                canSchedule = alarmManager != null && alarmManager.canScheduleExactAlarms();
+            }
+
+            Log.i(TAG, "[PauseFlow][Config] Updated user schedule config and scheduled " + scheduledCount + " rolling exact alarms for userId=" + activeUserId);
+
+            JSObject ret = new JSObject();
+            ret.put("scheduledCount", scheduledCount);
+            ret.put("canScheduleExactAlarms", canSchedule);
+            call.resolve(ret);
+        } catch (Exception e) {
+            Log.e(TAG, "[PauseFlow][Config] updateUserScheduleConfig failed", e);
+            call.reject("Failed to update user schedule config: " + e.getMessage());
+        }
+    }
+
     private static void internalCancelAlarmsForUser(Context context, String userId) {
         if (userId == null || userId.isEmpty()) return;
         try {
-            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            String prefsName = getScheduledPrefsName(userId);
-            if (prefsName == null) return;
-
-            SharedPreferences prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
-            String json = prefs.getString(KEY_SCHEDULED_LIST, "[]");
-            JSONArray array = new JSONArray(json);
-
-            if (alarmManager != null) {
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject item = array.getJSONObject(i);
-                    String eventId = item.optString("eventId");
-                    if (!eventId.isEmpty()) {
-                        Intent intent = new Intent(context, PauseFlowNotificationReceiver.class);
-                        intent.setAction(PauseFlowNotificationReceiver.ACTION_REMINDER_ALARM);
-                        int requestCode = (eventId.hashCode() & 0x7fffffff);
-                        int flags = PendingIntent.FLAG_NO_CREATE;
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            flags |= PendingIntent.FLAG_IMMUTABLE;
-                        }
-                        PendingIntent pendingIntent = PendingIntent.getBroadcast(context, requestCode, intent, flags);
-                        if (pendingIntent != null) {
-                            alarmManager.cancel(pendingIntent);
-                            pendingIntent.cancel();
-                            Log.i(TAG, "[PauseFlow][TRACE] stage=ALARM_CANCELLED eventId=" + eventId + " userId=" + userId);
-                        }
-
-                        // Also cancel legacy showPendingIntent from earlier setAlarmClock calls
-                        Intent showIntent = new Intent(context, MainActivity.class);
-                        int showFlags = PendingIntent.FLAG_NO_CREATE;
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            showFlags |= PendingIntent.FLAG_IMMUTABLE;
-                        }
-                        PendingIntent showPendingIntent = PendingIntent.getActivity(context, requestCode, showIntent, showFlags);
-                        if (showPendingIntent != null) {
-                            showPendingIntent.cancel();
-                        }
-                    }
-                }
+            PauseFlowScheduleManager.cancelAllAlarms(context, userId);
+            String configPrefsName = PauseFlowScheduleManager.getUserConfigPrefsName(userId);
+            if (configPrefsName != null) {
+                context.getSharedPreferences(configPrefsName, Context.MODE_PRIVATE).edit().clear().commit();
             }
-            prefs.edit().remove(KEY_SCHEDULED_LIST).commit();
         } catch (Exception e) {
             Log.e(TAG, "[PauseFlow][Delivery] internalCancelAlarmsForUser error for userId=" + userId, e);
         }
@@ -423,10 +452,118 @@ public class PauseFlowNativePlugin extends Plugin {
             array.put(item);
 
             prefs.edit().putString(KEY_DELIVERED_LIST, array.toString()).commit();
+
+            // Also persist to persistent completed events store for accurate Daily Summary statistics
+            recordCompletedEventToPrefs(getContext(), userId, item);
+
             Log.i(TAG, "[PauseFlow][Delivery] recordDeliveredReminder success eventId=" + eventId + " userId=" + userId);
             call.resolve();
         } catch (Exception e) {
             call.reject("Failed to record delivered reminder: " + e.getMessage());
+        }
+    }
+
+    public static void recordCompletedEventToPrefs(Context context, String userId, JSONObject item) {
+        if (context == null || userId == null || userId.isEmpty() || item == null) return;
+        try {
+            String prefsName = getDeliveredPrefsName(userId);
+            if (prefsName == null) return;
+
+            SharedPreferences prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+            String completedJson = prefs.getString(KEY_COMPLETED_EVENTS, "[]");
+            JSONArray completedArray = new JSONArray(completedJson);
+
+            String eventId = item.optString("eventId", "");
+            boolean exists = false;
+            for (int i = 0; i < completedArray.length(); i++) {
+                JSONObject obj = completedArray.getJSONObject(i);
+                if (!eventId.isEmpty() && eventId.equals(obj.optString("eventId"))) {
+                    exists = true;
+                    break;
+                }
+            }
+
+            if (!exists) {
+                completedArray.put(item);
+                // Keep the list bounded (max 500 items)
+                if (completedArray.length() > 500) {
+                    JSONArray pruned = new JSONArray();
+                    for (int i = completedArray.length() - 500; i < completedArray.length(); i++) {
+                        pruned.put(completedArray.get(i));
+                    }
+                    completedArray = pruned;
+                }
+                prefs.edit().putString(KEY_COMPLETED_EVENTS, completedArray.toString()).commit();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "[PauseFlow][Delivery] recordCompletedEventToPrefs error: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void syncCompletedEvents(PluginCall call) {
+        try {
+            String userId = call.getString("userId", "");
+            JSArray events = call.getArray("events");
+
+            if (userId == null || userId.isEmpty() || "default_user".equals(userId) || "local_user".equals(userId)) {
+                call.reject("Cannot sync completed events for unauthenticated user");
+                return;
+            }
+
+            if (events == null) {
+                call.resolve();
+                return;
+            }
+
+            String prefsName = getDeliveredPrefsName(userId);
+            if (prefsName == null) {
+                call.resolve();
+                return;
+            }
+
+            SharedPreferences prefs = getContext().getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+            String completedJson = prefs.getString(KEY_COMPLETED_EVENTS, "[]");
+            JSONArray completedArray = new JSONArray(completedJson);
+
+            Set<String> existingIds = new HashSet<>();
+            for (int i = 0; i < completedArray.length(); i++) {
+                JSONObject obj = completedArray.getJSONObject(i);
+                String id = obj.optString("eventId", obj.optString("id", ""));
+                if (!id.isEmpty()) existingIds.add(id);
+            }
+
+            int addedCount = 0;
+            for (int i = 0; i < events.length(); i++) {
+                JSONObject ev = events.getJSONObject(i);
+                String evId = ev.optString("eventId", ev.optString("id", ""));
+                String status = ev.optString("status", "completed");
+                if ("completed".equalsIgnoreCase(status) && !evId.isEmpty() && !existingIds.contains(evId)) {
+                    completedArray.put(ev);
+                    existingIds.add(evId);
+                    addedCount++;
+                }
+            }
+
+            // Keep bounded
+            if (completedArray.length() > 500) {
+                JSONArray pruned = new JSONArray();
+                for (int i = completedArray.length() - 500; i < completedArray.length(); i++) {
+                    pruned.put(completedArray.get(i));
+                }
+                completedArray = pruned;
+            }
+
+            prefs.edit().putString(KEY_COMPLETED_EVENTS, completedArray.toString()).commit();
+            Log.i(TAG, "[PauseFlow][Delivery] syncCompletedEvents synced " + addedCount + " new events. Total: " + completedArray.length() + " for userId=" + userId);
+
+            JSObject ret = new JSObject();
+            ret.put("syncedCount", addedCount);
+            ret.put("totalCount", completedArray.length());
+            call.resolve(ret);
+        } catch (Exception e) {
+            Log.e(TAG, "[PauseFlow][Delivery] syncCompletedEvents exception", e);
+            call.reject("Failed to sync completed events: " + e.getMessage());
         }
     }
 

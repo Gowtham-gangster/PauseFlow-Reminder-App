@@ -20,6 +20,9 @@ import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -58,7 +61,7 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
 
         if (powerManager != null) {
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PauseFlow:NotificationReceiverWakeLock");
-            wakeLock.acquire(10000); // 10 seconds max safety timeout
+            wakeLock.acquire(3000); // 3 seconds max safety fallback (released immediately in finally block)
         }
 
         try {
@@ -96,14 +99,21 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
         if (eventId == null || eventId.isEmpty()) {
             eventId = "native-alarm-" + scheduledTimestamp;
         }
-        if (category == null || category.isEmpty()) {
+
+        boolean isDailySummary = "daily_summary".equalsIgnoreCase(category) || (eventId != null && eventId.startsWith("daily_summary:"));
+        if (isDailySummary) {
+            category = "daily_summary";
+        } else if (category == null || category.isEmpty()) {
             category = "water";
         }
+
         if (title == null || title.isEmpty()) {
-            title = "water".equals(category) ? "💧 Time for water" : "👁 Look outside";
+            title = isDailySummary ? "Today's Progress" : "water".equals(category) ? "💧 Time for water" : "👁 Look outside";
         }
         if (body == null || body.isEmpty()) {
-            body = "water".equals(category) 
+            body = isDailySummary 
+                ? "Today's Progress"
+                : "water".equals(category) 
                 ? "Take a short break and drink some water." 
                 : "Give your eyes a short break from the screen.";
         }
@@ -118,75 +128,105 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
         // -------------------------------------------------------------
         // DAILY SUMMARY HANDLING (INFORMATIONAL ONLY, DOES NOT ALTER COMPLETIONS)
         // -------------------------------------------------------------
-        if ("daily_summary".equals(category)) {
-            java.text.SimpleDateFormat dateFormat = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault());
-            String targetDateStr = dateFormat.format(new java.util.Date(scheduledTimestamp));
+        if (isDailySummary) {
+            Log.i(TAG, "[PauseFlow] Daily Summary receiver triggered for eventId=" + eventId + " userId=" + userId);
+            JSONObject config = PauseFlowScheduleManager.getUserConfig(context, userId);
 
-            int waterDelivered = 0;
-            int screenDelivered = 0;
-            int waterExpected = 0;
-            int screenExpected = 0;
+            String tzStr = config != null ? config.optString("timeZone", "") : "";
+            if (tzStr == null || tzStr.trim().isEmpty()) {
+                JSONObject generalObj = config != null ? config.optJSONObject("generalSettings") : null;
+                if (generalObj != null) {
+                    tzStr = generalObj.optString("timezone", "");
+                }
+            }
+            java.util.TimeZone tz = (tzStr != null && !tzStr.trim().isEmpty()) ? java.util.TimeZone.getTimeZone(tzStr.trim()) : java.util.TimeZone.getDefault();
+
+            java.text.SimpleDateFormat dateFormat = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+            dateFormat.setTimeZone(tz);
+            Date targetDate = new Date(scheduledTimestamp);
+            String targetDateStr = dateFormat.format(targetDate);
+
+            // 1. Authoritative Expected Calculation
+            JSONObject waterObj = config != null ? config.optJSONObject("waterConfig") : null;
+            JSONObject screenObj = config != null ? config.optJSONObject("screenBreakConfig") : null;
+            String accountCreatedAt = config != null ? config.optString("accountCreatedAt", "") : "";
+
+            int waterExpected = PauseFlowScheduleManager.calculateAuthoritativeExpected(waterObj, targetDate, 45, accountCreatedAt, tz);
+            int screenExpected = PauseFlowScheduleManager.calculateAuthoritativeExpected(screenObj, targetDate, 20, accountCreatedAt, tz);
+
+            // 2. Authoritative Completed Calculation from persistent completed & delivered stores
+            java.util.Set<String> completedWaterSet = new java.util.HashSet<>();
+            java.util.Set<String> completedScreenSet = new java.util.HashSet<>();
 
             try {
-                // 1. Read delivered completions from SharedPreferences
                 String delivPrefsName = PauseFlowNativePlugin.getDeliveredPrefsName(userId);
                 if (delivPrefsName != null) {
                     SharedPreferences prefs = context.getSharedPreferences(delivPrefsName, Context.MODE_PRIVATE);
-                    String existingJson = prefs.getString(PauseFlowNativePlugin.KEY_DELIVERED_LIST, "[]");
-                    JSONArray array = new JSONArray(existingJson);
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject obj = array.getJSONObject(i);
+
+                    // A. Check persistent completed store
+                    String completedJson = prefs.getString(PauseFlowNativePlugin.KEY_COMPLETED_EVENTS, "[]");
+                    JSONArray completedArray = new JSONArray(completedJson);
+                    for (int i = 0; i < completedArray.length(); i++) {
+                        JSONObject obj = completedArray.getJSONObject(i);
                         String itemDate = obj.optString("date", "");
+                        if (itemDate.isEmpty()) {
+                            long ts = obj.optLong("scheduledTimestamp", obj.optLong("timestamp", 0));
+                            if (ts > 0) itemDate = dateFormat.format(new Date(ts));
+                        }
                         String itemCategory = obj.optString("category", obj.optString("type", ""));
-                        if (targetDateStr.equals(itemDate)) {
+                        String itemStatus = obj.optString("status", "completed");
+                        String itemEventId = obj.optString("eventId", obj.optString("id", ""));
+
+                        if (targetDateStr.equals(itemDate) && "completed".equalsIgnoreCase(itemStatus)) {
+                            String dedupKey = !itemEventId.isEmpty() ? itemEventId : (itemCategory + ":" + itemDate + ":" + obj.optString("time", String.valueOf(i)));
                             if ("water".equalsIgnoreCase(itemCategory)) {
-                                waterDelivered++;
+                                completedWaterSet.add(dedupKey);
                             } else if ("screen".equalsIgnoreCase(itemCategory) || "look_outside".equalsIgnoreCase(itemCategory)) {
-                                screenDelivered++;
+                                completedScreenSet.add(dedupKey);
                             }
                         }
                     }
-                }
 
-                // 2. Read scheduled inventory from SharedPreferences to compute expected count
-                String schedPrefsName = PauseFlowNativePlugin.getScheduledPrefsName(userId);
-                if (schedPrefsName != null) {
-                    SharedPreferences schedPrefs = context.getSharedPreferences(schedPrefsName, Context.MODE_PRIVATE);
-                    String schedJson = schedPrefs.getString(PauseFlowNativePlugin.KEY_SCHEDULED_LIST, "[]");
-                    JSONArray schedArray = new JSONArray(schedJson);
-                    for (int i = 0; i < schedArray.length(); i++) {
-                        JSONObject sObj = schedArray.getJSONObject(i);
-                        long schedTs = sObj.optLong("scheduledTimestamp", 0);
-                        String sDate = sObj.optString("date", "");
-                        if (sDate.isEmpty() && schedTs > 0) {
-                            sDate = dateFormat.format(new java.util.Date(schedTs));
+                    // B. Check pending delivered list
+                    String delivJson = prefs.getString(PauseFlowNativePlugin.KEY_DELIVERED_LIST, "[]");
+                    JSONArray delivArray = new JSONArray(delivJson);
+                    for (int i = 0; i < delivArray.length(); i++) {
+                        JSONObject obj = delivArray.getJSONObject(i);
+                        String itemDate = obj.optString("date", "");
+                        if (itemDate.isEmpty()) {
+                            long ts = obj.optLong("scheduledTimestamp", obj.optLong("timestamp", 0));
+                            if (ts > 0) itemDate = dateFormat.format(new Date(ts));
                         }
-                        String sCat = sObj.optString("category", sObj.optString("type", ""));
-                        if (targetDateStr.equals(sDate)) {
-                            if ("water".equalsIgnoreCase(sCat)) {
-                                waterExpected++;
-                            } else if ("screen".equalsIgnoreCase(sCat) || "look_outside".equalsIgnoreCase(sCat)) {
-                                screenExpected++;
+                        String itemCategory = obj.optString("category", obj.optString("type", ""));
+                        String itemStatus = obj.optString("status", "completed");
+                        String itemEventId = obj.optString("eventId", obj.optString("id", ""));
+
+                        if (targetDateStr.equals(itemDate) && "completed".equalsIgnoreCase(itemStatus)) {
+                            String dedupKey = !itemEventId.isEmpty() ? itemEventId : (itemCategory + ":" + itemDate + ":" + obj.optString("time", String.valueOf(i)));
+                            if ("water".equalsIgnoreCase(itemCategory)) {
+                                completedWaterSet.add(dedupKey);
+                            } else if ("screen".equalsIgnoreCase(itemCategory) || "look_outside".equalsIgnoreCase(itemCategory)) {
+                                completedScreenSet.add(dedupKey);
                             }
                         }
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "[PauseFlow][DailySummary] Error counting delivered/scheduled reminders: " + e.getMessage());
+                Log.w(TAG, "[PauseFlow][DailySummary] Error reading completed reminders: " + e.getMessage());
             }
 
-            // Ensure expected is at least delivered
-            waterExpected = Math.max(waterExpected, waterDelivered);
-            screenExpected = Math.max(screenExpected, screenDelivered);
+            int waterCompleted = completedWaterSet.size();
+            int screenCompleted = completedScreenSet.size();
 
-            int waterMissed = Math.max(0, waterExpected - waterDelivered);
-            int screenMissed = Math.max(0, screenExpected - screenDelivered);
+            // 3. Authoritative Missed Calculation for finalized day: Max(0, Expected - Completed)
+            int waterMissed = Math.max(0, waterExpected - waterCompleted);
+            int screenMissed = Math.max(0, screenExpected - screenCompleted);
             String summaryTitle = "Today's Progress";
 
             SpannableStringBuilder summaryBody = new SpannableStringBuilder();
 
             // Row 1: Water
-            String waterPrefix = "💧 Water: " + waterDelivered + " completed • ";
+            String waterPrefix = "💧 Water: " + waterCompleted + " completed • ";
             String waterMissedText = waterMissed + " missed";
             int waterMissedStart = summaryBody.length() + waterPrefix.length();
             summaryBody.append(waterPrefix).append(waterMissedText);
@@ -199,7 +239,7 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
 
             // Row 2: Look Outside
             summaryBody.append("\n");
-            String screenPrefix = "👁 Look Outside: " + screenDelivered + " completed • ";
+            String screenPrefix = "👁 Look Outside: " + screenCompleted + " completed • ";
             String screenMissedText = screenMissed + " missed";
             int screenMissedStart = summaryBody.length() + screenPrefix.length();
             summaryBody.append(screenPrefix).append(screenMissedText);
@@ -210,10 +250,21 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             );
 
+            Log.i(TAG, "[PauseFlow Daily Summary Data]\n" +
+                       "expectedWater = " + waterExpected + "\n" +
+                       "completedWater = " + waterCompleted + "\n" +
+                       "missedWater = " + waterMissed + "\n" +
+                       "expectedLookOutside = " + screenExpected + "\n" +
+                       "completedLookOutside = " + screenCompleted + "\n" +
+                       "missedLookOutside = " + screenMissed);
+
             int notifId = postNativeNotification(context, eventId, category, userId, summaryTitle, summaryBody, scheduledTimestamp, 0);
-            Log.i(TAG, "[PauseFlow][TRACE] stage=DAILY_SUMMARY_POSTED eventId=" + eventId + " userId=" + userId + " notifId=" + notifId + " water=" + waterDelivered + "/" + waterExpected + " screen=" + screenDelivered + "/" + screenExpected);
+            Log.i(TAG, "[PauseFlow][TRACE] stage=DAILY_SUMMARY_POSTED eventId=" + eventId + " userId=" + userId + " notifId=" + notifId + " water=" + waterCompleted + "/" + waterExpected + " (missed=" + waterMissed + ") screen=" + screenCompleted + "/" + screenExpected + " (missed=" + screenMissed + ")");
 
             PauseFlowNativePlugin.notifyLiveReminderDelivered(eventId, category, userId, now, scheduledTimestamp, 0);
+
+            // Automatically replenish rolling schedule for tomorrow and upcoming days
+            PauseFlowScheduleManager.replenishSchedule(context, userId);
             return;
         }
 
@@ -233,6 +284,9 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
 
         // 5. Notify running plugin instance on main thread if app process is alive
         PauseFlowNativePlugin.notifyLiveReminderDelivered(eventId, category, userId, now, scheduledTimestamp, durationSeconds);
+
+        // 6. Automatically replenish rolling schedule in background so future alarms never expire
+        PauseFlowScheduleManager.replenishSchedule(context, userId);
     }
 
     private void verifyNativeReadback(Context context, String userId, String eventId) {
@@ -307,6 +361,10 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
 
             // CRITICAL: Synchronously commit to disk so process kill cannot wipe unwritten memory cache
             prefs.edit().putString(PauseFlowNativePlugin.KEY_DELIVERED_LIST, array.toString()).commit();
+
+            // Also record to persistent completed events store
+            PauseFlowNativePlugin.recordCompletedEventToPrefs(context, userId, item);
+
             Log.d(TAG, "[PauseFlow][Delivery] Recorded delivery record into SharedPreferences for user " + userId + ". Total pending: " + array.length());
         } catch (Exception e) {
             Log.e(TAG, "[PauseFlow][Delivery] Failed to record delivered reminder to SharedPreferences", e);

@@ -1,30 +1,81 @@
 @echo off
-setlocal
+setlocal enabledelayedexpansion
 
 echo ==============================================================================
-echo   PauseFlow - Windows Uninstaller
+echo                     PauseFlow Windows Uninstaller
 echo ==============================================================================
 echo.
 
-set "INSTALL_DIR=%LOCALAPPDATA%\Programs\PauseFlow"
-set "START_MENU=%APPDATA%\Microsoft\Windows\Start Menu\Programs"
+set "SCRIPT_DIR=%~dp0"
+set "UNINSTALLER_EXE="
 
-echo [1/3] Removing application shortcuts...
-if exist "%START_MENU%\PauseFlow.lnk" del /f /q "%START_MENU%\PauseFlow.lnk"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$desktop = [Environment]::GetFolderPath('Desktop'); $p = Join-Path $desktop 'PauseFlow.lnk'; if (Test-Path $p) { Remove-Item $p -Force }"
+REM 1. Locate the installed PauseFlow uninstaller
+if exist "%LOCALAPPDATA%\Programs\PauseFlow\Uninstall PauseFlow.exe" (
+    set "UNINSTALLER_EXE=%LOCALAPPDATA%\Programs\PauseFlow\Uninstall PauseFlow.exe"
+) else if exist "%LOCALAPPDATA%\Programs\pauseflow\Uninstall PauseFlow.exe" (
+    set "UNINSTALLER_EXE=%LOCALAPPDATA%\Programs\pauseflow\Uninstall PauseFlow.exe"
+) else if exist "%ProgramFiles%\PauseFlow\Uninstall PauseFlow.exe" (
+    set "UNINSTALLER_EXE=%ProgramFiles%\PauseFlow\Uninstall PauseFlow.exe"
+)
 
-echo [2/3] Stopping running instances and removing application files...
-taskkill /F /IM PauseFlow.exe >nul 2>&1
-ping 127.0.0.1 -n 2 >nul
-
-if "%INSTALL_DIR%"=="%LOCALAPPDATA%\Programs\PauseFlow" (
-    if exist "%INSTALL_DIR%" (
-        rmdir /S /Q "%INSTALL_DIR%"
-        echo       Removed: %INSTALL_DIR%
-    ) else (
-        echo       Directory %INSTALL_DIR% was not found.
+REM Check Registry if not found in standard directories
+if not defined UNINSTALLER_EXE (
+    for /f "tokens=2*" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.pauseflow.desktop" /v "UninstallString" 2^>nul') do (
+        set "RAW_UNINSTALL=%%B"
+        REM Strip quotes
+        set "RAW_UNINSTALL=!RAW_UNINSTALL:"=!"
+        if exist "!RAW_UNINSTALL!" set "UNINSTALLER_EXE=!RAW_UNINSTALL!"
     )
 )
 
-echo [3/3] PauseFlow uninstalled cleanly.
+if not defined UNINSTALLER_EXE (
+    for /f "tokens=2*" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PauseFlow" /v "UninstallString" 2^>nul') do (
+        set "RAW_UNINSTALL=%%B"
+        set "RAW_UNINSTALL=!RAW_UNINSTALL:"=!"
+        if exist "!RAW_UNINSTALL!" set "UNINSTALLER_EXE=!RAW_UNINSTALL!"
+    )
+)
+
+REM 2. Handle not installed case cleanly
+if not defined UNINSTALLER_EXE (
+    echo [INFO] PauseFlow is not currently installed on this system.
+    echo.
+    pause
+    exit /b 0
+)
+
+echo Located Uninstaller:
+echo %UNINSTALLER_EXE%
 echo.
+
+REM 3. Ask for confirmation
+set /p "CONFIRM=Uninstall PauseFlow from this Windows computer? (Y/N): "
+if /i not "!CONFIRM!"=="Y" (
+    echo.
+    echo [INFO] Uninstallation cancelled by user.
+    echo.
+    pause
+    exit /b 0
+)
+
+echo.
+echo [1/2] Closing any running PauseFlow instances...
+taskkill /F /IM PauseFlow.exe >nul 2>&1
+timeout /t 1 /nobreak >nul 2>&1
+
+echo.
+echo [2/2] Launching PauseFlow Uninstaller wizard...
+start /wait "" "%UNINSTALLER_EXE%"
+
+echo.
+REM 4. Verify uninstallation
+if exist "%UNINSTALLER_EXE%" (
+    echo [WARNING] Uninstallation was cancelled or files remain.
+) else (
+    echo ==============================================================================
+    echo   PauseFlow has been successfully uninstalled from this computer.
+    echo ==============================================================================
+)
+echo.
+
+pause

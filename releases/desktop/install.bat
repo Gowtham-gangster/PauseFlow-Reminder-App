@@ -2,87 +2,106 @@
 setlocal enabledelayedexpansion
 
 echo ==============================================================================
-echo   PauseFlow - Windows Application Installer
+echo                      PauseFlow Windows Installer
 echo ==============================================================================
 echo.
 
 set "SCRIPT_DIR=%~dp0"
-set "ROOT_DIR=%SCRIPT_DIR%..\.."
-set "SOURCE_DIR="
-set "INSTALL_DIR=%LOCALAPPDATA%\Programs\PauseFlow"
-set "TARGET_EXE=%INSTALL_DIR%\PauseFlow.exe"
+set "INSTALLER_PATH="
 
-REM 1. Check in dist-electron\win-unpacked
-if exist "%ROOT_DIR%\dist-electron\win-unpacked\PauseFlow.exe" (
-    set "SOURCE_DIR=%ROOT_DIR%\dist-electron\win-unpacked"
+REM 1. Locate the PauseFlow Windows NSIS Setup executable
+if exist "%SCRIPT_DIR%PauseFlow-Setup-1.0.0.exe" (
+    set "INSTALLER_PATH=%SCRIPT_DIR%PauseFlow-Setup-1.0.0.exe"
+) else if exist "%SCRIPT_DIR%desktop\PauseFlow-Setup-1.0.0.exe" (
+    set "INSTALLER_PATH=%SCRIPT_DIR%desktop\PauseFlow-Setup-1.0.0.exe"
+) else if exist "%SCRIPT_DIR%..\desktop\PauseFlow-Setup-1.0.0.exe" (
+    set "INSTALLER_PATH=%SCRIPT_DIR%..\desktop\PauseFlow-Setup-1.0.0.exe"
+) else if exist "%SCRIPT_DIR%..\..\dist-electron\PauseFlow-Setup-1.0.0.exe" (
+    set "INSTALLER_PATH=%SCRIPT_DIR%..\..\dist-electron\PauseFlow-Setup-1.0.0.exe"
+) else if exist "releases\desktop\PauseFlow-Setup-1.0.0.exe" (
+    set "INSTALLER_PATH=releases\desktop\PauseFlow-Setup-1.0.0.exe"
 )
 
-REM 2. Check in releases\desktop
-if not defined SOURCE_DIR (
-    if exist "%SCRIPT_DIR%PauseFlow.exe" (
-        set "SOURCE_DIR=%SCRIPT_DIR%"
-    ) else if exist "%ROOT_DIR%\releases\desktop\PauseFlow.exe" (
-        set "SOURCE_DIR=%ROOT_DIR%\releases\desktop"
-    )
-)
-
-REM 3. Check in dist-desktop\win-unpacked
-if not defined SOURCE_DIR (
-    if exist "%ROOT_DIR%\dist-desktop\win-unpacked\PauseFlow.exe" (
-        set "SOURCE_DIR=%ROOT_DIR%\dist-desktop\win-unpacked"
-    )
-)
-
-REM 4. Check in release packages
-if not defined SOURCE_DIR (
-    if exist "%ROOT_DIR%\release\PauseFlow-2.0.0-rc1-Windows\package\PauseFlow.exe" (
-        set "SOURCE_DIR=%ROOT_DIR%\release\PauseFlow-2.0.0-rc1-Windows\package"
-    )
-)
-
-if not defined SOURCE_DIR (
-    echo [ERROR] Packaged PauseFlow application build not found!
-    echo Looked in:
-    echo   - %ROOT_DIR%\dist-electron\win-unpacked
-    echo   - %ROOT_DIR%\releases\desktop
-    echo   - %SCRIPT_DIR%
+REM 2. Validate installer file presence
+if not defined INSTALLER_PATH (
+    echo [ERROR] PauseFlow Windows installer not found!
+    echo Expected: releases\desktop\PauseFlow-Setup-1.0.0.exe
     echo.
-    echo Please run 'npm run package:win' in the project root first.
+    echo Please ensure the release package has been built with 'npm run dist:win'.
     echo.
     pause
     exit /b 1
 )
 
-echo [1/4] Stopping any running PauseFlow instances...
-taskkill /F /IM PauseFlow.exe >nul 2>&1
-ping 127.0.0.1 -n 2 >nul
+if not exist "%INSTALLER_PATH%" (
+    echo [ERROR] Installer file does not exist: %INSTALLER_PATH%
+    echo.
+    pause
+    exit /b 1
+)
 
-echo [2/4] Installing PauseFlow application bundle to: %INSTALL_DIR%
-if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
+REM 3. Calculate SHA-256 Checksum at runtime via PowerShell environment variable
+echo Calculating installer SHA-256 Checksum...
+set "INSTALLER_HASH="
+for /f "usebackq tokens=*" %%H in (`powershell -NoProfile -Command "(Get-FileHash -LiteralPath $env:INSTALLER_PATH -Algorithm SHA256).Hash" 2^>nul`) do (
+    set "INSTALLER_HASH=%%H"
+)
 
-if exist "%SOURCE_DIR%\resources" (
-    robocopy "%SOURCE_DIR%" "%INSTALL_DIR%" /E /R:1 /W:1 /NP /NFL /NDL /NJH /NJS >nul
+if not defined INSTALLER_HASH (
+    set "INSTALLER_HASH=Unknown (PowerShell unavailable)"
+)
+
+echo.
+echo ==============================================================================
+echo   Installer: %INSTALLER_PATH%
+echo   SHA-256:   %INSTALLER_HASH%
+echo ==============================================================================
+echo.
+
+REM 4. Ask for user confirmation
+set "CONFIRM="
+set /p "CONFIRM=Install PauseFlow on this Windows computer? (Y/N): "
+if not defined CONFIRM set "CONFIRM=N"
+if /i not "!CONFIRM!"=="Y" (
+    echo.
+    echo [INFO] Installation cancelled by user.
+    echo.
+    pause
+    exit /b 0
+)
+
+echo.
+echo [1/2] Launching PauseFlow Setup wizard...
+echo (Please complete the installation steps in the setup window...)
+start /wait "" "%INSTALLER_PATH%"
+set "EXIT_CODE=%errorlevel%"
+
+echo.
+echo [2/2] Verifying installation...
+
+REM Check installed executable path
+set "INSTALLED_EXE="
+if exist "%LOCALAPPDATA%\Programs\PauseFlow\PauseFlow.exe" (
+    set "INSTALLED_EXE=%LOCALAPPDATA%\Programs\PauseFlow\PauseFlow.exe"
+) else if exist "%LOCALAPPDATA%\Programs\pauseflow\PauseFlow.exe" (
+    set "INSTALLED_EXE=%LOCALAPPDATA%\Programs\pauseflow\PauseFlow.exe"
+) else if exist "%ProgramFiles%\PauseFlow\PauseFlow.exe" (
+    set "INSTALLED_EXE=%ProgramFiles%\PauseFlow\PauseFlow.exe"
+)
+
+if defined INSTALLED_EXE (
+    echo.
+    echo ==============================================================================
+    echo   Installation completed successfully!
+    echo   Installed Path: !INSTALLED_EXE!
+    echo ==============================================================================
+    echo.
 ) else (
-    copy /Y "%SOURCE_DIR%\PauseFlow.exe" "%TARGET_EXE%" >nul
+    echo.
+    echo [WARNING] Setup finished, but PauseFlow executable was not detected at:
+    echo %LOCALAPPDATA%\Programs\PauseFlow\PauseFlow.exe
+    echo (If you selected a custom folder, PauseFlow was installed there.)
+    echo.
 )
 
-if errorlevel 8 (
-    echo [ERROR] Failed to copy application files to %INSTALL_DIR%.
-    pause
-    exit /b 1
-)
-
-echo [3/4] Creating application shortcuts...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $sm = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PauseFlow.lnk'; $s = $ws.CreateShortcut($sm); $s.TargetPath = '%TARGET_EXE%'; $s.WorkingDirectory = '%INSTALL_DIR%'; $s.Description = 'PauseFlow Digital Wellness'; $s.Save()"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $desktop = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desktop 'PauseFlow.lnk')); $s.TargetPath = '%TARGET_EXE%'; $s.WorkingDirectory = '%INSTALL_DIR%'; $s.Description = 'PauseFlow Digital Wellness'; $s.Save()"
-
-echo [4/4] Launching PauseFlow...
-start "" "%TARGET_EXE%"
-
-echo.
-echo ==============================================================================
-echo   PauseFlow Installed and Launched Successfully!
-echo   Installation Path: %TARGET_EXE%
-echo   Desktop Shortcut: 'PauseFlow.lnk'
-echo ==============================================================================
-echo.
+pause
