@@ -1,4 +1,4 @@
-# <img src="icon.png" width="32" height="32" alt="PauseFlow Icon" style="vertical-align: middle; margin-right: 8px;" /> PauseFlow
+# <img src="App%20Icon.png" width="32" height="32" alt="PauseFlow Icon" style="vertical-align: middle; margin-right: 8px;" /> PauseFlow
 
 > **"Drink water. Look away. Feel better."**
 
@@ -129,7 +129,7 @@ PauseFlowNotificationReceiver (Native BroadcastReceiver)
 - **Force Stop Note**: As per Android OS security specifications, if a user manually performs a "Force Stop" from Android Settings, Android suppresses all pending alarms until the user manually relaunches the app.
 
 ### Android Notification Branding & Icons
-- **Master Source Asset**: `icon.png` (1118x1118 px) in the project root.
+- **Master Source Asset**: `App Icon.png` (1118x1118 px) in the project root.
 - **Notification Small Icon (`setSmallIcon`)**: Android-compliant notification resource representing PauseFlow's branding.
 - **Notification Large Icon (`setLargeIcon`)**: Full-color PauseFlow brand icon badge (`pauseflow_large_icon.png`).
 
@@ -187,7 +187,7 @@ PauseFlow operates offline-first:
 
 ## 🗄️ Database Schema (Supabase)
 
-All database tables, constraints, RLS policies, and triggers are defined in [`supabase/migrations/00001_initial_schema.sql`](file:///d:/Gowtham%20Project's/Reminder%20App/supabase/migrations/00001_initial_schema.sql):
+All database tables, functions, RLS policies, and triggers are defined in one file: [`supabase/migrations/00001_initial_schema.sql`](supabase/migrations/00001_initial_schema.sql).
 
 | Table | Description |
 | :--- | :--- |
@@ -198,6 +198,8 @@ All database tables, constraints, RLS policies, and triggers are defined in [`su
 | `public.reminder_events` | Authoritative log of scheduled, completed, and expired reminder events. |
 | `public.device_registrations` | Registered user devices, platform types, and heartbeat timestamps. |
 | `public.reminder_pause_state` | Authoritative global pause state (`paused_until`, `paused_by_device_id`). |
+| `public.daily_schedules` | One row per user per day: that day's schedule and expected reminder counts. |
+| `public.device_keys` | Hashed read-only keys that let a phone check for schedule changes in the background. |
 
 ---
 
