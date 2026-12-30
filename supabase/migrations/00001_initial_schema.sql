@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS public.device_registrations (
     device_id TEXT NOT NULL,
     platform TEXT NOT NULL CHECK (platform IN ('windows', 'android', 'web', 'macos', 'linux', 'ios')),
     device_name TEXT,
-    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_sync_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(user_id, device_id)
@@ -123,7 +123,7 @@ CREATE INDEX IF NOT EXISTS idx_reminder_events_user_status ON public.reminder_ev
 CREATE INDEX IF NOT EXISTS idx_reminder_events_user_sched_status ON public.reminder_events(user_id, scheduled_at, status);
 CREATE INDEX IF NOT EXISTS idx_reminder_events_user_updated_at ON public.reminder_events(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_device_reg_user_id ON public.device_registrations(user_id);
-CREATE INDEX IF NOT EXISTS idx_device_reg_last_seen ON public.device_registrations(last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_device_reg_last_sync_at ON public.device_registrations(last_sync_at DESC);
 
 -- ==============================================================================
 -- 9. TRIGGERS & AUTO-UPDATE TIMESTAMP FUNCTIONS
