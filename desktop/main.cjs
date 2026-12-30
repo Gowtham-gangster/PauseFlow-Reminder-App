@@ -147,6 +147,8 @@ function getTrayIcon() {
 
 // Default initial configuration
 const DEFAULT_CONFIG = {
+  // No reminders until someone signs in. Remembered, so they start with Windows even offline.
+  signedIn: false,
   water: {
     enabled: true,
     startTime: '08:00',
@@ -416,6 +418,11 @@ class NativeBackgroundScheduler {
 
     const now = new Date();
     const cfg = configStore.config;
+
+    if (!cfg.signedIn) {
+      updateTrayMenu(null, null, false);
+      return;
+    }
 
     const isPaused =
       cfg.pauseState.isPaused &&
@@ -935,6 +942,23 @@ function setupIpcHandlers() {
       deviceTimestamp: Date.now(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
+  });
+
+  // The app window reports sign-in and sign-out
+  ipcMain.handle('setSignedIn', (_e, signedIn) => {
+    configStore.config.signedIn = Boolean(signedIn);
+    configStore.save(configStore.config);
+    if (!signedIn) {
+      for (const timer of activeReminderTimersMap.values()) clearTimeout(timer);
+      activeReminderTimersMap.clear();
+      activeRemindersMap.clear();
+      if (reminderWindow && !reminderWindow.isDestroyed()) {
+        reminderWindow.destroy();
+        reminderWindow = null;
+      }
+    }
+    scheduler.reschedule();
+    return { success: true };
   });
 
   ipcMain.handle('getActiveReminders', () => {

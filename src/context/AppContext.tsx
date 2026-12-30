@@ -834,6 +834,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id, screenBreakConfig.breakDurationMinutes]);
 
+  // The laptop's background scheduler stays silent unless someone is signed in
+  useEffect(() => {
+    if (authState === 'checking') return;
+    getDesktopBridge()?.setSignedIn?.(authState === 'authenticated');
+  }, [authState]);
+
   // 4. Theme synchronization
   useEffect(() => {
     const root = document.documentElement;

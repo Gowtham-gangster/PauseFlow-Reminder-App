@@ -7,6 +7,7 @@ const nativeApi = {
 
   // Scheduler & Window IPC
   getSchedulerStatus: () => ipcRenderer.invoke('getSchedulerStatus'),
+  setSignedIn: (signedIn) => ipcRenderer.invoke('setSignedIn', signedIn),
   updateWaterConfig: (config) => ipcRenderer.invoke('updateWaterConfig', config),
   updateScreenConfig: (config) => ipcRenderer.invoke('updateScreenConfig', config),
   pauseReminders: (minutes) => ipcRenderer.invoke('pauseReminders', minutes),
