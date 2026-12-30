@@ -280,7 +280,7 @@ All database tables, constraints, RLS policies, and triggers are defined in [`su
 - **Release APK**: [PauseFlow.apk](releases/android/PauseFlow.apk)
 
 ### Windows Desktop Application
-- **Installer**: [PauseFlow-Setup-1.0.0.exe](https://github.com/Gowtham-gangster/PauseFlow-Reminder-App/raw/main/releases/desktop/PauseFlow-Setup-1.0.0.exe) (about 104 MB). Download and double-click it. If Windows shows "Windows protected your PC", choose **More info → Run anyway**.
+- **Installer**: [PauseFlow-Setup-1.0.0.exe](https://github.com/Gowtham-gangster/PauseFlow-Reminder-App/releases/latest/download/PauseFlow-Setup-1.0.0.exe) (about 104 MB). Download and double-click it. If Windows shows "Windows protected your PC", choose **More info → Run anyway**.
 
 ---
 
