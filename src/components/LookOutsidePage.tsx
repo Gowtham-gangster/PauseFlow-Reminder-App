@@ -100,14 +100,14 @@ export const LookOutsidePage: React.FC = () => {
       return;
     }
 
-    if (!formData.screenIntervalMinutes || Number(formData.screenIntervalMinutes) <= 0) {
-      setValidationError('Interval must be a positive number of minutes (greater than 0).');
+    if (!formData.screenIntervalMinutes || Number(formData.screenIntervalMinutes) <= 0 || Number(formData.screenIntervalMinutes) > 720) {
+      setValidationError('Interval must be between 1 and 720 minutes.');
       showToast('Invalid interval value.', 'error');
       return;
     }
 
-    if (!formData.breakDurationMinutes || Number(formData.breakDurationMinutes) <= 0) {
-      setValidationError('Break duration must be a positive number of minutes (greater than 0).');
+    if (!formData.breakDurationMinutes || Number(formData.breakDurationMinutes) <= 0 || Number(formData.breakDurationMinutes) > 60) {
+      setValidationError('Break duration must be between 1 and 60 minutes.');
       showToast('Invalid break duration.', 'error');
       return;
     }
@@ -277,13 +277,14 @@ export const LookOutsidePage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
           <div className="space-y-2">
             <Input
-              type="number"
-              min={1}
-              max={720}
+              type="text"
+              inputMode="numeric"
+              maxLength={3}
               label="Screen interval (minutes)"
-              value={formData.screenIntervalMinutes}
+              value={formData.screenIntervalMinutes || ''}
               onChange={(e) =>
-                setFormData({ ...formData, screenIntervalMinutes: Number(e.target.value) })
+                // Digits only; anything else typed or pasted is dropped
+                setFormData({ ...formData, screenIntervalMinutes: Number(e.target.value.replace(/\D/g, '')) })
               }
               helperText="Time spent looking at screen between breaks."
             />
@@ -307,13 +308,14 @@ export const LookOutsidePage: React.FC = () => {
 
           <div className="space-y-2">
             <Input
-              type="number"
-              min={1}
-              max={60}
+              type="text"
+              inputMode="numeric"
+              maxLength={2}
               label="Break duration (minutes)"
-              value={formData.breakDurationMinutes}
+              value={formData.breakDurationMinutes || ''}
               onChange={(e) =>
-                setFormData({ ...formData, breakDurationMinutes: Number(e.target.value) })
+                // Digits only; anything else typed or pasted is dropped
+                setFormData({ ...formData, breakDurationMinutes: Number(e.target.value.replace(/\D/g, '')) })
               }
               helperText="Duration to relax eyes and look away."
             />

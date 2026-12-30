@@ -132,7 +132,7 @@ export const Dashboard: React.FC = () => {
     isScreenFinalized: false,
   });
 
-  const syncAuthoritativeProgress = useCallback(async () => {
+  const syncAuthoritativeProgress = useCallback(async (localOnly = false) => {
     try {
       const userTz = generalSettings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const progress = await reminderService.getTodayProgress(currentUser?.id, {
@@ -140,6 +140,7 @@ export const Dashboard: React.FC = () => {
         screenBreakConfig,
         timeZone: userTz,
         accountCreatedAt: currentUser?.created_at,
+        localOnly,
       });
       setAuthoritativeProgress({
         waterCompleted: progress.water.completed,
@@ -157,7 +158,7 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     syncAuthoritativeProgress();
     const unsub = reminderService.onReminderEvent(() => {
-      syncAuthoritativeProgress();
+      syncAuthoritativeProgress(true);
     });
     return () => unsub();
   }, [syncAuthoritativeProgress]);

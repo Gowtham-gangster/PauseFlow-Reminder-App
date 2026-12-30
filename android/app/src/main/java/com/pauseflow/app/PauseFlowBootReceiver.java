@@ -69,6 +69,7 @@ public class PauseFlowBootReceiver extends BroadcastReceiver {
 
             Log.i(TAG, "[PauseFlow][Boot] Restoring rolling 72-hour exact reminder schedule for authenticated user: " + activeUserId);
             int restoredCount = PauseFlowScheduleManager.scheduleRollingAlarms(context, activeUserId, 3);
+            PauseFlowRemoteSync.scheduleNextCheck(context);
             Log.i(TAG, "[PauseFlow][Boot] Successfully restored " + restoredCount + " alarms for user " + activeUserId);
         } catch (Exception e) {
             Log.e(TAG, "[PauseFlow][Boot] Failed to restore scheduled alarms on boot", e);

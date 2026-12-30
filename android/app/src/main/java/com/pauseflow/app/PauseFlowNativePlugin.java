@@ -276,6 +276,8 @@ public class PauseFlowNativePlugin extends Plugin {
                 return;
             }
 
+            PauseFlowRemoteSync.scheduleNextCheck(context);
+
             // 2. Schedule rolling multi-day exact alarms natively
             int scheduledCount = PauseFlowScheduleManager.scheduleRollingAlarms(context, activeUserId, 3);
 
@@ -304,6 +306,8 @@ public class PauseFlowNativePlugin extends Plugin {
             String configPrefsName = PauseFlowScheduleManager.getUserConfigPrefsName(userId);
             if (configPrefsName != null) {
                 context.getSharedPreferences(configPrefsName, Context.MODE_PRIVATE).edit().clear().commit();
+                PauseFlowScheduleManager.getStorageContext(context)
+                        .getSharedPreferences(configPrefsName, Context.MODE_PRIVATE).edit().clear().commit();
             }
         } catch (Exception e) {
             Log.e(TAG, "[PauseFlow][Delivery] internalCancelAlarmsForUser error for userId=" + userId, e);

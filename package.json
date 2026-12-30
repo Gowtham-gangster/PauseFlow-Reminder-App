@@ -37,7 +37,8 @@
       "index.cjs",
       "dist/**/*",
       "desktop/**/*",
-      "public/**/*"
+      "public/**/*",
+      "!node_modules/**/*"
     ],
     "win": {
       "executableName": "PauseFlow",

@@ -279,9 +279,13 @@ All database tables, constraints, RLS policies, and triggers are defined in [`su
 ### Android Application
 - **Release APK**: [PauseFlow.apk](releases/android/PauseFlow.apk)
 
-### Windows Desktop Scripts
+### Windows Desktop Application
+- **Installer**: [PauseFlow-Setup-1.0.0.exe](https://github.com/Gowtham-gangster/PauseFlow-Reminder-App/raw/main/releases/desktop/PauseFlow-Setup-1.0.0.exe) (about 104 MB). Download and double-click it. If Windows shows "Windows protected your PC", choose **More info → Run anyway**.
+
+### Optional Windows Scripts
+These need the installer saved in the same folder as the script.
 - **Install Script**: [install.bat](releases/desktop/install.bat)
-- **Uninstall Script**: [uninstall.bat](releases/desktop/uninstall.bat)
+- **Uninstall Script**: [uninstall.bat](releases/desktop/uninstall.bat) (works without the installer)
 
 ---
 

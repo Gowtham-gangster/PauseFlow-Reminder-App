@@ -15,11 +15,9 @@ export default defineConfig({
       output: {
         manualChunks(id: string) {
           if (id.includes('node_modules')) {
-            if (id.includes('react') || id.includes('react-dom')) {
+            // Match package folders exactly, so chart libraries are not pulled into startup
+            if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
               return 'vendor-react';
-            }
-            if (id.includes('recharts') || id.includes('d3')) {
-              return 'vendor-charts';
             }
             if (id.includes('@supabase')) {
               return 'vendor-supabase';
@@ -30,7 +28,8 @@ export default defineConfig({
             if (id.includes('@capacitor')) {
               return 'vendor-capacitor';
             }
-            return 'vendor-common';
+            // Everything else (charts included) loads with the page that uses it
+            return undefined;
           }
         },
       },

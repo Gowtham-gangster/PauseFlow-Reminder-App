@@ -63,12 +63,13 @@ class AndroidBackgroundScheduler implements IBackgroundSchedulerService {
     await androidScheduler.scheduleAllReminders(notifications);
   }
 
-  async syncUserSchedule(userId: string, notifications: ScheduledNotification[]): Promise<void> {
+  async syncUserSchedule(userId: string, _notifications: ScheduledNotification[]): Promise<void> {
     if (!userId || userId === 'default_user' || userId === 'local_user') {
       await androidScheduler.cancelAllReminders();
       return;
     }
-    await androidScheduler.scheduleAllReminders(notifications);
+    // Scheduled natively from syncUserScheduleConfig. Booking a second, 3-day list here
+    // used to overwrite the native one.
   }
 
   async syncUserScheduleConfig(userId: string, config: any): Promise<void> {
@@ -95,7 +96,7 @@ class AndroidBackgroundScheduler implements IBackgroundSchedulerService {
   }
 
   async pause(_minutes?: number | 'tomorrow'): Promise<void> {
-    await androidScheduler.pause();
+    // The pause reaches the native scheduler with the config, which skips only the paused slots
   }
 
   async resume(): Promise<void> {

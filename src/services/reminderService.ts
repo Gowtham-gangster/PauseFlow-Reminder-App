@@ -643,7 +643,10 @@ class ReminderService {
       console.log('[ReminderService] Upserting event to Supabase reminder_events:', payload);
 
       const writeStart = performance.now();
-      const { error } = await supabase.from('reminder_events').upsert(payload as any, { onConflict: 'id' });
+      const { error } = await supabase.from('reminder_events').upsert(payload as any, {
+        onConflict: 'id',
+        ignoreDuplicates: event.status !== 'completed',
+      });
       const elapsed = performanceDiagnostics.recordWriteEnd(event.id) || Math.round(performance.now() - writeStart);
 
       if (error) {
@@ -812,9 +815,16 @@ class ReminderService {
         updated_at: new Date().toISOString(),
       }));
 
-      const { error } = await supabase
-        .from('reminder_events')
-        .upsert(payloads as any, { onConflict: 'id' });
+      // Completed rows update the existing record; anything else is only inserted if new
+      let error: unknown = null;
+      for (const completed of [true, false]) {
+        const batch = payloads.filter((p) => (p.status === 'completed') === completed);
+        if (batch.length === 0) continue;
+        const res = await supabase
+          .from('reminder_events')
+          .upsert(batch as any, { onConflict: 'id', ignoreDuplicates: !completed });
+        error = error || res.error;
+      }
 
       if (!error) {
         const localEvents = this.getLocalEvents(currentUserId);
@@ -976,6 +986,49 @@ class ReminderService {
   }
 
   // ========================================================
+  // SAVED DAILY SCHEDULES (past days keep the schedule they had)
+  // ========================================================
+
+  private async getDailySchedules(
+    userId: string,
+    timeZone: string,
+    localOnly = false
+  ): Promise<Map<string, { water: number; lookOutside: number }>> {
+    const key = `pauseflow:v2:${userId}:daily_schedules`;
+    let saved: Record<string, { water: number; lookOutside: number }> = {};
+    try {
+      saved = JSON.parse(this.getStorageItem(key) || '{}');
+    } catch (_) {}
+
+    // Past rows never change, so only ask the server when yesterday is missing
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const online = !localOnly && typeof navigator !== 'undefined' && navigator.onLine;
+
+    if (online && !saved[getLocalDateString(yesterday, timeZone)]) {
+      try {
+        await (supabase as any).rpc('ensure_daily_schedules');
+        const { data, error } = await (supabase as any)
+          .from('daily_schedules')
+          .select('day, water_expected, look_outside_expected')
+          .eq('user_id', userId)
+          .lt('day', getLocalDateString(new Date(), timeZone))
+          .order('day', { ascending: false })
+          .limit(1000);
+        if (!error && data) {
+          for (const row of data as any[]) {
+            saved[row.day] = { water: row.water_expected, lookOutside: row.look_outside_expected };
+          }
+          this.setStorageItem(key, JSON.stringify(saved));
+        }
+      } catch (err) {
+        console.warn('[ReminderService] Could not load daily schedules:', err);
+      }
+    }
+    return new Map(Object.entries(saved));
+  }
+
+  // ========================================================
   // TODAY & REAL-TIME QUERIES
   // ========================================================
 
@@ -983,7 +1036,12 @@ class ReminderService {
    * Get all reminder events for today's local date (timezone aware)
    * Strictly filters out any events before account creation
    */
-  public async getTodayEvents(userId: string, timeZone?: string, accountCreatedAt?: string | Date): Promise<ReminderEventEntity[]> {
+  public async getTodayEvents(
+    userId: string,
+    timeZone?: string,
+    accountCreatedAt?: string | Date,
+    localOnly = false
+  ): Promise<ReminderEventEntity[]> {
     if (!userId) return [];
     const tz = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
     const todayLocal = getLocalDateString(new Date(), tz);
@@ -1001,7 +1059,7 @@ class ReminderService {
     });
 
     // 2. If online, fetch recent events and merge with Supabase
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (!localOnly && typeof navigator !== 'undefined' && navigator.onLine) {
       try {
         let query = supabase
           .from('reminder_events')
@@ -1013,6 +1071,7 @@ class ReminderService {
         }
 
         const { data, error } = await query
+          .gte('scheduled_at', new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString())
           .order('scheduled_at', { ascending: false })
           .limit(300);
 
@@ -1051,7 +1110,7 @@ class ReminderService {
    */
   public async getStatistics(
     userId?: string,
-    configs?: { waterConfig?: WaterConfig; screenBreakConfig?: ScreenBreakConfig; timeZone?: string; accountCreatedAt?: string | Date }
+    configs?: { waterConfig?: WaterConfig; screenBreakConfig?: ScreenBreakConfig; timeZone?: string; accountCreatedAt?: string | Date; localOnly?: boolean }
   ): Promise<UserStatistics> {
     let currentUserId = userId;
     let accountCreatedAt = configs?.accountCreatedAt;
@@ -1096,7 +1155,7 @@ class ReminderService {
     // 1. Fetch all events for user from Supabase or local cache
     let events: ReminderEventEntity[] = this.getLocalEvents(currentUserId);
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (!configs?.localOnly && typeof navigator !== 'undefined' && navigator.onLine) {
       try {
         let query = supabase
           .from('reminder_events')
@@ -1167,6 +1226,15 @@ class ReminderService {
         }
       }
     }
+
+    const savedDays = await this.getDailySchedules(currentUserId, tz, configs?.localOnly);
+    const expectedFor = (type: 'water' | 'lookOutside', date: Date, dayKey: string): number => {
+      const saved = dayKey !== todayLocal ? savedDays.get(dayKey) : undefined;
+      if (saved) return saved[type];
+      return type === 'water'
+        ? calculateAuthoritativeExpected(configs?.waterConfig, date, 45, accountCreatedAt, tz)
+        : calculateAuthoritativeExpected(configs?.screenBreakConfig, date, 20, accountCreatedAt, tz);
+    };
 
     // Expected daily targets calculated dynamically from schedule configs & active days (respecting account creation)
     const expectedWaterToday = calculateAuthoritativeExpected(configs?.waterConfig, now, 45, accountCreatedAt, tz);
@@ -1260,9 +1328,7 @@ class ReminderService {
       if (dData) {
         weeklyCompleted += dData.waterCompleted + dData.screenCompleted;
       }
-      weeklyTarget +=
-        calculateAuthoritativeExpected(configs?.waterConfig, d, 45, accountCreatedAt, tz) +
-        calculateAuthoritativeExpected(configs?.screenBreakConfig, d, 20, accountCreatedAt, tz);
+      weeklyTarget += expectedFor('water', d, dKey) + expectedFor('lookOutside', d, dKey);
     }
     const weeklyCompletionRate =
       weeklyTarget > 0
@@ -1288,8 +1354,8 @@ class ReminderService {
       const dKey = getLocalDateString(d, tz);
       const dData = dailyMap.get(dKey) || { waterCompleted: 0, screenCompleted: 0 };
 
-      const dayWaterExp = calculateAuthoritativeExpected(configs?.waterConfig, d, 45, accountCreatedAt, tz);
-      const dayScreenExp = calculateAuthoritativeExpected(configs?.screenBreakConfig, d, 20, accountCreatedAt, tz);
+      const dayWaterExp = expectedFor('water', d, dKey);
+      const dayScreenExp = expectedFor('lookOutside', d, dKey);
       const dayTotal = dData.waterCompleted + dData.screenCompleted;
       const dayExpected = dayWaterExp + dayScreenExp;
 
@@ -1338,8 +1404,8 @@ class ReminderService {
       const dParts = dKey.split('-').map(Number);
       const dayDate = new Date(dParts[0], (dParts[1] || 1) - 1, dParts[2] || 1);
 
-      const dayWaterExp = calculateAuthoritativeExpected(configs?.waterConfig, dayDate, 45, accountCreatedAt, tz);
-      const dayScreenExp = calculateAuthoritativeExpected(configs?.screenBreakConfig, dayDate, 20, accountCreatedAt, tz);
+      const dayWaterExp = expectedFor('water', dayDate, dKey);
+      const dayScreenExp = expectedFor('lookOutside', dayDate, dKey);
 
       const isWaterActive = isDayToday ? isWaterActiveToday : false;
       const isScreenActive = isDayToday ? isScreenActiveToday : false;
@@ -1397,7 +1463,7 @@ class ReminderService {
    */
   public async getTodayProgress(
     userId?: string,
-    configs?: { waterConfig?: WaterConfig; screenBreakConfig?: ScreenBreakConfig; timeZone?: string; accountCreatedAt?: string | Date }
+    configs?: { waterConfig?: WaterConfig; screenBreakConfig?: ScreenBreakConfig; timeZone?: string; accountCreatedAt?: string | Date; localOnly?: boolean }
   ): Promise<TodayProgress> {
     const stats = await this.getStatistics(userId, configs);
     const waterCompleted = stats.today.waterCompleted;
@@ -1462,7 +1528,7 @@ class ReminderService {
 
   public async getHistory(
     userId?: string,
-    options: HistoryQueryOptions & { timeZone?: string; accountCreatedAt?: string | Date } = {}
+    options: HistoryQueryOptions & { timeZone?: string; accountCreatedAt?: string | Date; localOnly?: boolean } = {}
   ): Promise<UserHistoryResponse> {
     let currentUserId = userId;
     let accountCreatedAt = options.accountCreatedAt;
@@ -1494,7 +1560,7 @@ class ReminderService {
     // 1. Fetch completed events from cloud if online, fallback to local storage
     let allEvents: ReminderEventEntity[] = this.getLocalEvents(currentUserId);
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (!options.localOnly && typeof navigator !== 'undefined' && navigator.onLine) {
       try {
         let query = supabase
           .from('reminder_events')

@@ -1,18 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { notificationEngine, type NotificationDiagnostics } from '../engine/notificationEngine';
 import { androidScheduler, type AndroidSchedulerDiagnostics } from '../platform/androidScheduler';
 import { detectPlatform } from '../platform/systemLifecycle';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { pauseService } from '../services/pauseService';
 import { Card, Button, Toggle, Badge, BrandLogo, useToast } from './ui';
-import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
 import { formatUserTime } from '../utils/timeFormat';
 import {
   Settings,
-  Bell,
-  Volume2,
   Clock,
   Globe,
   Sliders,
@@ -28,8 +24,6 @@ import {
   User,
   Trash2,
   X,
-  VolumeX,
-  Database,
 } from 'lucide-react';
 
 const COMMON_TIMEZONES = [
@@ -54,29 +48,11 @@ const COMMON_TIMEZONES = [
   { value: 'Pacific/Auckland', label: 'Pacific/Auckland (New Zealand Time, UTC+12 / UTC+13)' },
 ];
 
-const WATER_SOUND_OPTIONS = [
-  { id: 'water', label: 'Gentle Stream', desc: 'Calming two-tone stream drops' },
-  { id: 'chime', label: 'Soft Chime', desc: 'Three-tone gentle ascending chime' },
-  { id: 'bubble', label: 'Calm Bubble', desc: 'Soft playful water bubble pop' },
-  { id: 'soft', label: 'Subtle Ping', desc: 'Minimalist unobtrusive ping' },
-  { id: 'none', label: 'Silent', desc: 'No audio chime on water alerts' },
-];
-
-const LOOK_OUTSIDE_SOUND_OPTIONS = [
-  { id: 'bell', label: 'Tibetan Bell', desc: 'Deep resonant meditation bell' },
-  { id: 'gong', label: 'Zen Gong', desc: 'Warm peaceful harmonic gong' },
-  { id: 'nature', label: 'Forest Birds', desc: 'Gentle nature morning birds' },
-  { id: 'soft', label: 'Soft Chime', desc: 'Subtle two-tone relaxation chime' },
-  { id: 'none', label: 'Silent', desc: 'No audio chime on screen breaks' },
-];
-
 export const SettingsPage: React.FC = () => {
   const {
     currentUser,
     generalSettings,
     setGeneralSettings,
-    notificationSettings,
-    setNotificationSettings,
     pauseState,
     setPauseDuration,
     currentDeviceTimestamp,
@@ -87,11 +63,9 @@ export const SettingsPage: React.FC = () => {
   const isAndroid = detectPlatform() === 'android';
 
   const [activeSubTab, setActiveSubTab] = useState<
-    'general' | 'notifications' | 'pause' | 'privacy' | 'diagnostics' | 'syncDiagnostics' | 'about'
+    'general' | 'pause' | 'privacy' | 'diagnostics' | 'about'
   >('general');
 
-  const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<NotificationDiagnostics | null>(null);
   const [androidDiag, setAndroidDiag] = useState<AndroidSchedulerDiagnostics | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>(() => formatUserTime(new Date(), generalSettings.timeFormat, generalSettings.timezone));
@@ -107,9 +81,6 @@ export const SettingsPage: React.FC = () => {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const refreshDiagnostics = async () => {
-    const diag = await notificationEngine.getDiagnostics();
-    setDiagnostics(diag);
-
     if (detectPlatform() === 'android') {
       const aDiag = await androidScheduler.getDiagnostics();
       setAndroidDiag(aDiag);
@@ -120,16 +91,6 @@ export const SettingsPage: React.FC = () => {
     refreshDiagnostics();
   }, [activeSubTab, currentDeviceTimestamp]);
 
-  const handleRequestPermission = async () => {
-    const perm = await notificationEngine.requestPermission();
-    await refreshDiagnostics();
-    if (perm === 'granted') {
-      showToast('Notification permission granted ✓', 'success');
-    } else {
-      showToast('Notification permission was not granted.', 'warning');
-    }
-  };
-
   const handleOpenExactAlarmSettings = async () => {
     await androidScheduler.openExactAlarmSettings();
     showToast('Opening Android Alarms & Reminders settings...', 'info');
@@ -138,25 +99,6 @@ export const SettingsPage: React.FC = () => {
   const handleOpenBatterySettings = async () => {
     await androidScheduler.openBatteryOptimizationSettings();
     showToast('Opening Android Battery Optimization settings...', 'info');
-  };
-
-  // Preview sounds
-  const handlePreviewWaterSound = (soundId: string) => {
-    if (soundId === 'none') {
-      showToast('Silent mode selected (no preview)', 'info');
-      return;
-    }
-    notificationEngine.playWaterSound(soundId);
-    showToast(`Playing ${soundId} preview`, 'info');
-  };
-
-  const handlePreviewLookOutsideSound = (soundId: string) => {
-    if (soundId === 'none') {
-      showToast('Silent mode selected (no preview)', 'info');
-      return;
-    }
-    notificationEngine.playLookOutsideSound(soundId);
-    showToast(`Playing ${soundId} preview`, 'info');
   };
 
   // Auto-detect device timezone
@@ -226,23 +168,21 @@ export const SettingsPage: React.FC = () => {
           Settings
         </h1>
         <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-          Manage your personal preferences, audio notifications, and account privacy.
+          Manage your personal preferences and account privacy.
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-        {/* Navigation Sub-Tabs */}
-        <div className="md:col-span-4 space-y-1">
+        {/* Navigation Sub-Tabs: one row on phones, a side list on wider screens */}
+        <div className="grid grid-flow-col auto-cols-fr gap-1 p-1 rounded-[var(--radius-lg)] bg-[var(--bg-subtle)] md:col-span-4 md:block md:self-start md:space-y-1 md:p-0 md:bg-transparent">
           {[
-            { id: 'general' as const, label: 'General', icon: Settings },
-            { id: 'notifications' as const, label: 'Notifications & Audio', icon: Bell },
-            { id: 'pause' as const, label: 'Pause Reminders', icon: Pause },
-            { id: 'privacy' as const, label: 'Privacy & Account', icon: Shield },
-            { id: 'syncDiagnostics' as const, label: 'Cross-Device Sync', icon: Database },
+            { id: 'general' as const, label: 'General', short: 'General', icon: Settings },
+            { id: 'pause' as const, label: 'Pause Reminders', short: 'Pause', icon: Pause },
+            { id: 'privacy' as const, label: 'Privacy & Account', short: 'Account', icon: Shield },
             ...(isAndroid
-              ? [{ id: 'diagnostics' as const, label: 'Android Diagnostics', icon: Activity }]
+              ? [{ id: 'diagnostics' as const, label: 'Android Diagnostics', short: 'Device', icon: Activity }]
               : []),
-            { id: 'about' as const, label: 'About', icon: Info },
+            { id: 'about' as const, label: 'About', short: 'About', icon: Info },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSubTab === tab.id;
@@ -251,14 +191,16 @@ export const SettingsPage: React.FC = () => {
               <button
                 key={tab.id}
                 onClick={() => setActiveSubTab(tab.id as any)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-[var(--radius-md)] text-xs font-semibold transition-all cursor-pointer ${
+                aria-label={tab.label}
+                className={`w-full min-w-0 min-h-[56px] flex flex-col items-center justify-center gap-1 px-1 py-2 rounded-[var(--radius-md)] text-[11px] font-semibold transition-all cursor-pointer md:min-h-0 md:flex-row md:justify-start md:gap-3 md:px-3.5 md:py-2.5 md:text-xs ${
                   isActive
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] shadow-sm'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--water-primary)] shadow-sm md:bg-[var(--bg-subtle)] md:text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] md:hover:bg-[var(--bg-subtle)]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                <span>{tab.label}</span>
+                <Icon className="w-5 h-5 md:w-4 md:h-4" />
+                <span className="md:hidden">{tab.short}</span>
+                <span className="hidden md:inline">{tab.label}</span>
               </button>
             );
           })}
@@ -390,222 +332,6 @@ export const SettingsPage: React.FC = () => {
               </div>
             </Card>
           )}
-
-          {/* ========================================================
-              2. NOTIFICATIONS & AUDIO SUBTAB
-              ======================================================== */}
-          {activeSubTab === 'notifications' && (
-            <Card variant="default" padding="lg" className="space-y-6">
-              <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
-                <div>
-                  <h2 className="font-semibold text-base text-[var(--text-primary)]">
-                    Notification & Audio Settings
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    OS permission vs user in-app preference and sound styles
-                  </p>
-                </div>
-                <Badge
-                  variant={diagnostics?.permissionState === 'granted' ? 'success' : 'danger'}
-                  dot
-                >
-                  OS {diagnostics?.permissionState === 'granted' ? 'Granted' : 'Ungranted'}
-                </Badge>
-              </div>
-
-              {/* OS Permission State Display (SEPARATE from App Preference) */}
-              <div className="p-4 rounded-[var(--radius-lg)] bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <span className="text-xs font-bold text-[var(--text-primary)] block">
-                      Operating System Permission State
-                    </span>
-                    <span className="text-[11px] text-[var(--text-secondary)] block">
-                      Actual device-level notification authorization
-                    </span>
-                  </div>
-                  <span
-                    className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                      diagnostics?.permissionState === 'granted'
-                        ? 'bg-[var(--success-subtle)] text-[var(--success-primary)]'
-                        : 'bg-[var(--danger-subtle)] text-[var(--danger-primary)]'
-                    }`}
-                  >
-                    {diagnostics?.permissionState === 'granted' ? '✓ SYSTEM AUTHORIZED' : '⚠ PERMISSION REQUIRED'}
-                  </span>
-                </div>
-
-                {diagnostics?.permissionState !== 'granted' && (
-                  <div className="pt-2 flex flex-wrap gap-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={handleRequestPermission}
-                      leftIcon={<Bell className="w-3.5 h-3.5" />}
-                    >
-                      Request OS Permission
-                    </Button>
-                    {isAndroid && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={handleOpenExactAlarmSettings}
-                        leftIcon={<Zap className="w-3.5 h-3.5" />}
-                      >
-                        Alarms & Reminders Settings
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* In-App User Preferences */}
-              <div className="space-y-4 pt-2">
-                <Toggle
-                  label="App Notifications Enabled"
-                  description="Enable or disable delivery of reminder banners within PauseFlow."
-                  checked={notificationSettings.enabled}
-                  onChange={(checked) =>
-                    setNotificationSettings({ ...notificationSettings, enabled: checked })
-                  }
-                  variant="water"
-                />
-
-                <Toggle
-                  label="Sound Enabled"
-                  description="Play relaxing audio chimes or meditation bells on scheduled alerts."
-                  checked={notificationSettings.soundEnabled}
-                  onChange={(checked) =>
-                    setNotificationSettings({ ...notificationSettings, soundEnabled: checked })
-                  }
-                  variant="water"
-                />
-              </div>
-
-              {/* Water Reminder Sound Selector */}
-              <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-[var(--text-primary)]">
-                    Water Reminder Sound
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handlePreviewWaterSound(notificationSettings.waterSound)}
-                    leftIcon={<Volume2 className="w-3.5 h-3.5 text-[var(--water-primary)]" />}
-                  >
-                    Preview Sound
-                  </Button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {WATER_SOUND_OPTIONS.map((snd) => {
-                    const isSelected = notificationSettings.waterSound === snd.id;
-                    return (
-                      <div
-                        key={snd.id}
-                        onClick={() =>
-                          setNotificationSettings({ ...notificationSettings, waterSound: snd.id })
-                        }
-                        className={`p-3 rounded-[var(--radius-md)] border text-left transition-all cursor-pointer flex items-center justify-between ${
-                          isSelected
-                            ? 'bg-[var(--water-subtle)] border-[var(--water-primary)] text-[var(--text-primary)] shadow-sm'
-                            : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--text-muted)]'
-                        }`}
-                      >
-                        <div>
-                          <span className="block font-semibold text-xs text-[var(--text-primary)]">
-                            {snd.label}
-                          </span>
-                          <span className="text-[11px] text-[var(--text-muted)]">{snd.desc}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handlePreviewWaterSound(snd.id);
-                          }}
-                          className="p-1.5 rounded-full hover:bg-[var(--bg-muted)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                          title="Play preview"
-                        >
-                          {snd.id === 'none' ? (
-                            <VolumeX className="w-3.5 h-3.5" />
-                          ) : (
-                            <Volume2 className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Look Outside Reminder Sound Selector */}
-              <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-[var(--text-primary)]">
-                    Look Outside Reminder Sound
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      handlePreviewLookOutsideSound(notificationSettings.lookOutsideSound)
-                    }
-                    leftIcon={<Volume2 className="w-3.5 h-3.5 text-[var(--screen-primary)]" />}
-                  >
-                    Preview Sound
-                  </Button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {LOOK_OUTSIDE_SOUND_OPTIONS.map((snd) => {
-                    const isSelected = notificationSettings.lookOutsideSound === snd.id;
-                    return (
-                      <div
-                        key={snd.id}
-                        onClick={() =>
-                          setNotificationSettings({
-                            ...notificationSettings,
-                            lookOutsideSound: snd.id,
-                          })
-                        }
-                        className={`p-3 rounded-[var(--radius-md)] border text-left transition-all cursor-pointer flex items-center justify-between ${
-                          isSelected
-                            ? 'bg-[var(--screen-subtle)] border-[var(--screen-primary)] text-[var(--text-primary)] shadow-sm'
-                            : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--text-muted)]'
-                        }`}
-                      >
-                        <div>
-                          <span className="block font-semibold text-xs text-[var(--text-primary)]">
-                            {snd.label}
-                          </span>
-                          <span className="text-[11px] text-[var(--text-muted)]">{snd.desc}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handlePreviewLookOutsideSound(snd.id);
-                          }}
-                          className="p-1.5 rounded-full hover:bg-[var(--bg-muted)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                          title="Play preview"
-                        >
-                          {snd.id === 'none' ? (
-                            <VolumeX className="w-3.5 h-3.5" />
-                          ) : (
-                            <Volume2 className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </Card>
-          )}
-
-
 
           {/* ========================================================
               4. PAUSE REMINDERS SUBTAB
@@ -881,72 +607,6 @@ export const SettingsPage: React.FC = () => {
           )}
 
           {/* ========================================================
-              6.5 CROSS-DEVICE SYNC SUBTAB
-              ======================================================== */}
-          {activeSubTab === 'syncDiagnostics' && (
-            <Card variant="default" padding="lg" className="space-y-6">
-              <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
-                <div>
-                  <h2 className="font-semibold text-base text-[var(--text-primary)]">
-                    Cross-Device Synchronization
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Real-time cloud replication across Windows, Web, and Android
-                  </p>
-                </div>
-                <Badge variant="water">Supabase Cloud</Badge>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[var(--text-muted)]">Live Realtime Channel:</span>
-                  <span className="font-bold text-emerald-400">Connected ✓</span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[var(--text-muted)]">Account ID:</span>
-                  <span
-                    className="font-mono text-[var(--text-primary)] truncate max-w-[220px]"
-                    title={currentUser?.id && currentUser.id !== 'default_user' && currentUser.id !== 'local_user' ? currentUser.id : undefined}
-                  >
-                    {currentUser?.id && currentUser.id !== 'default_user' && currentUser.id !== 'local_user'
-                      ? currentUser.id.length > 29
-                        ? `${currentUser.id.slice(0, 29)}...`
-                        : currentUser.id
-                      : 'Not signed in'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="pt-2 flex flex-wrap gap-3">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setSyncModalOpen(true)}
-                  leftIcon={<Activity className="w-3.5 h-3.5" />}
-                >
-                  Open Live Sync Diagnostics
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={async () => {
-                    if (currentUser?.id) {
-                      setIsSyncing(true);
-                      await syncService.syncUserAccount(currentUser.id);
-                      setIsSyncing(false);
-                      showToast('Cross-device data reconciled from cloud ✓', 'success');
-                    }
-                  }}
-                  disabled={isSyncing}
-                  leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />}
-                >
-                  Force Cloud Sync Now
-                </Button>
-              </div>
-            </Card>
-          )}
-
-          {/* ========================================================
               7. ABOUT SUBTAB
               ======================================================== */}
           {activeSubTab === 'about' && (
@@ -1050,11 +710,6 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Cross-Device Realtime Sync Diagnostics Panel */}
-      <SyncDiagnosticsPanel
-        isOpen={syncModalOpen}
-        onClose={() => setSyncModalOpen(false)}
-      />
     </div>
   );
 };

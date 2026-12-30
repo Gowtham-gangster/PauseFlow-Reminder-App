@@ -61,23 +61,46 @@ public class PauseFlowNotificationReceiver extends BroadcastReceiver {
 
         if (powerManager != null) {
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PauseFlow:NotificationReceiverWakeLock");
-            wakeLock.acquire(3000); // 3 seconds max safety fallback (released immediately in finally block)
+            wakeLock.acquire(10000); // 10 seconds max safety fallback (released immediately in finally block)
         }
 
+        final PowerManager.WakeLock heldLock = wakeLock;
+        boolean checkRemote = false;
         try {
             String action = intent.getAction();
             if (ACTION_REMINDER_ALARM.equals(action) || (action != null && action.startsWith("com.pauseflow.app.ALARM_"))) {
                 handleReminderAlarm(context, intent);
+                checkRemote = true;
+            } else if (PauseFlowRemoteSync.ACTION_SYNC_CHECK.equals(action)) {
+                checkRemote = true;
             }
         } finally {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                try {
-                    wakeLock.release();
-                } catch (Exception ignored) {}
+            if (checkRemote) {
+                final Context appContext = context.getApplicationContext();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            PauseFlowRemoteSync.check(appContext);
+                        } finally {
+                            done(heldLock, pendingResult);
+                        }
+                    }
+                }).start();
+            } else {
+                done(heldLock, pendingResult);
             }
-            if (pendingResult != null) {
-                pendingResult.finish();
-            }
+        }
+    }
+
+    private static void done(PowerManager.WakeLock wakeLock, PendingResult pendingResult) {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {}
+        }
+        if (pendingResult != null) {
+            pendingResult.finish();
         }
     }
 

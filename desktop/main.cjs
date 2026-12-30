@@ -189,6 +189,12 @@ function deepMerge(target, source) {
   return output;
 }
 
+// YYYY-MM-DD in the device's own timezone (toISOString would give the UTC date,
+// which differs from the phone's date for part of every day)
+function localDateString(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 // State Manager
 class ConfigStore {
   constructor() {
@@ -292,8 +298,8 @@ class NativeBackgroundScheduler {
     this.firedSlots = new Set();
     this.todayCompletedWater = [];
     this.todayCompletedScreen = [];
-    this.lastActiveDay = new Date().toISOString().split('T')[0];
     this.midnightTimer = null;
+    this.pauseTimer = null;
 
     // Exact event-driven midnight rollover timer (zero continuous polling wakeups)
     this.scheduleMidnightRollover();
@@ -305,15 +311,11 @@ class NativeBackgroundScheduler {
     const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 2); // 2 seconds past midnight
     const delay = Math.max(1000, tomorrow.getTime() - now.getTime());
     this.midnightTimer = setTimeout(() => {
-      const currentDay = new Date().toISOString().split('T')[0];
-      if (this.lastActiveDay !== currentDay) {
-        console.log('[Native Scheduler] Date rolled over at midnight. Resetting daily slots.');
-        this.firedSlots.clear();
-        this.todayCompletedWater = [];
-        this.todayCompletedScreen = [];
-        this.lastActiveDay = currentDay;
-        this.reschedule();
-      }
+      console.log('[Native Scheduler] Date rolled over at midnight. Resetting daily slots.');
+      this.firedSlots.clear();
+      this.todayCompletedWater = [];
+      this.todayCompletedScreen = [];
+      this.reschedule();
       this.scheduleMidnightRollover();
     }, delay);
   }
@@ -410,6 +412,7 @@ class NativeBackgroundScheduler {
   reschedule() {
     if (this.waterTimer) clearTimeout(this.waterTimer);
     if (this.screenTimer) clearTimeout(this.screenTimer);
+    if (this.pauseTimer) clearTimeout(this.pauseTimer);
 
     const now = new Date();
     const cfg = configStore.config;
@@ -420,6 +423,9 @@ class NativeBackgroundScheduler {
       new Date(cfg.pauseState.pauseUntil).getTime() > now.getTime();
 
     if (isPaused) {
+      // Wake up again when the pause ends, even if the app stays in the tray
+      const resumeIn = new Date(cfg.pauseState.pauseUntil).getTime() - now.getTime();
+      this.pauseTimer = setTimeout(() => this.reschedule(), resumeIn + 500);
       updateTrayMenu(null, null, true);
       return;
     }
@@ -486,13 +492,20 @@ class NativeBackgroundScheduler {
   // Fires real background reminder: Opens full-display input blocking reminder window
   // mainWindow remains untouched (minimized / in tray / in background)
   triggerRealReminder(category, occurrence) {
-    const todayIso = new Date(occurrence.timestamp).toISOString().split('T')[0];
-    const slotId = `${category}:${todayIso}:${occurrence.timeString}`;
+    // Same ID as the phone and web use, so one occurrence is one database row
+    const slotId = `${category}:${localDateString(new Date(occurrence.timestamp))}:${occurrence.timeString}`;
 
     if (this.firedSlots.has(slotId)) return;
     this.firedSlots.add(slotId);
 
     const cfg = configStore.config;
+
+    // Don't remind (or record a completion) on a day the user switched off
+    const activeDays = cfg[category].activeDays;
+    if (activeDays?.length && !activeDays.includes(new Date(occurrence.timestamp).getDay())) {
+      setTimeout(() => this.reschedule(), 2000);
+      return;
+    }
     const durationSeconds =
       category === 'water'
         ? (cfg.water.durationMinutes || 2) * 60
@@ -587,6 +600,8 @@ function createMainWindow(options = {}) {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: false,
+      // Keep the live sync connection responsive while hidden in the tray
+      backgroundThrottling: false,
     },
   });
 
@@ -622,6 +637,10 @@ function createMainWindow(options = {}) {
 
 // Desktop reminder presentation completion function (Presentation-only: does NOT author database completion)
 function completeActiveReminderItem(type, slotId, isPreview) {
+  // The app window answers our "expired" message with a skip call for the same slot.
+  // Ignoring finished slots stops that from looping forever and swallowing later reminders.
+  if (!activeRemindersMap.has(slotId)) return;
+
   console.log(`[Reminder] DESKTOP_DISMISSED: ${type} (${slotId}) [desktop_triggered != completed]`);
 
   // Clear native timer for this slot
@@ -664,6 +683,8 @@ function completeActiveReminderItem(type, slotId, isPreview) {
 
 // Authoritative lifecycle expiration/skip function
 function expireActiveReminderItem(type, slotId, isPreview) {
+  if (!activeRemindersMap.has(slotId)) return;
+
   console.log(`[Reminder] EXPIRE/SKIP: ${type} (${slotId})`);
 
   // Clear native timer for this slot
@@ -712,7 +733,7 @@ function addActiveReminder(item) {
   console.log(`[Reminder] START ${item.type} | END_TIMESTAMP: ${new Date(item.endTimestamp).toLocaleTimeString()}`);
   console.log(`[Reminder] ACTIVE_REMINDERS count: ${activeRemindersMap.size}`);
 
-  // Schedule native authoritative completion timer in the main process
+  // Schedule native countdown dismissal timer in the main process
   const remainingMs = Math.max(0, item.endTimestamp - Date.now());
   const nativeTimer = setTimeout(() => {
     completeActiveReminderItem(item.type, item.slotId, item.isPreview);
@@ -760,6 +781,8 @@ function addActiveReminder(item) {
     reminderWindow.once('ready-to-show', () => {
       if (reminderWindow && !reminderWindow.isDestroyed()) {
         reminderWindow.show();
+        // Windows shrinks a new window to leave the taskbar free; sizing it again covers it
+        reminderWindow.setBounds(displayBounds);
         reminderWindow.focus();
         try {
           reminderWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -773,6 +796,12 @@ function addActiveReminder(item) {
       if (reminderWindow && !reminderWindow.isDestroyed()) {
         reminderWindow.webContents.send('active-reminders-updated', Array.from(activeRemindersMap.values()));
       }
+    });
+
+    // Refuse the taskbar's close button and Alt+F4. The countdown ends it with destroy(),
+    // which skips this event.
+    reminderWindow.on('close', (e) => {
+      if (!app.isQuitting) e.preventDefault();
     });
 
     reminderWindow.on('closed', () => {

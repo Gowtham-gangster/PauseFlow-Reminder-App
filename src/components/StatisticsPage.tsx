@@ -61,6 +61,7 @@ export const StatisticsPage: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [isDailyReportOpen, setIsDailyReportOpen] = useState<boolean>(false);
+  const latestRequest = React.useRef(0);
   const viewFullReportButtonRef = React.useRef<HTMLButtonElement>(null);
 
   const fetchStatsAndHistory = useCallback(async (
@@ -88,14 +89,17 @@ export const StatisticsPage: React.FC = () => {
     try {
       setLoading(true);
       const userTz = generalSettings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-      const [fetchedStats, fetchedHistory] = await Promise.all([
-        reminderService.getStatistics(userId, {
+      const request = ++latestRequest.current;
+      const load = async (localOnly: boolean) => {
+        const fetchedStats = await reminderService.getStatistics(userId, {
           waterConfig,
           screenBreakConfig,
           timeZone: userTz,
           accountCreatedAt: currentUser?.created_at,
-        }),
-        reminderService.getHistory(userId, {
+          localOnly,
+        });
+        // The statistics call has just saved the cloud rows, so history reads that copy
+        const fetchedHistory = await reminderService.getHistory(userId, {
           range: selectedRange,
           type: selectedType,
           status: 'completed',
@@ -105,10 +109,20 @@ export const StatisticsPage: React.FC = () => {
           endDate: selectedRange === 'custom' ? end : undefined,
           timeZone: userTz,
           accountCreatedAt: currentUser?.created_at,
-        }),
-      ]);
-      setStats(fetchedStats);
-      setHistoryData(fetchedHistory);
+          localOnly: true,
+        });
+        // A newer filter or page was picked while this one was loading
+        if (request !== latestRequest.current) return;
+        setStats(fetchedStats);
+        setHistoryData(fetchedHistory);
+      };
+
+      // Show what is saved on this device at once, then refresh from the cloud
+      if (reminderService.getLocalEvents(userId).length > 0) {
+        await load(true);
+        setLoading(false);
+      }
+      await load(false);
     } catch (err) {
       console.error('[StatisticsPage] Failed to load statistics/history:', err);
     } finally {

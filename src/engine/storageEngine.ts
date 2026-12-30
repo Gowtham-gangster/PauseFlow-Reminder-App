@@ -143,7 +143,7 @@ class StorageEngine {
   }
 
   public async loadNotificationSettings(userId?: string | null): Promise<NotificationSettings> {
-    return this.get<NotificationSettings>(this.getScopedKey('notificationSettings', userId), {
+    const stored = await this.get<NotificationSettings>(this.getScopedKey('notificationSettings', userId), {
       enabled: true,
       soundEnabled: true,
       waterSound: 'water',
@@ -151,6 +151,8 @@ class StorageEngine {
       vibrationEnabled: true,
       previewMessage: true,
     });
+    // There is no screen to change these any more, so they are always on
+    return { ...stored, enabled: true, soundEnabled: true };
   }
 
   public async saveNotificationSettings(settings: NotificationSettings, userId?: string | null): Promise<void> {

@@ -98,14 +98,14 @@ export const WaterPage: React.FC = () => {
       return;
     }
 
-    if (!formData.intervalMinutes || Number(formData.intervalMinutes) <= 0) {
-      setValidationError('Interval must be a positive number of minutes (greater than 0).');
+    if (!formData.intervalMinutes || Number(formData.intervalMinutes) <= 0 || Number(formData.intervalMinutes) > 720) {
+      setValidationError('Interval must be between 1 and 720 minutes.');
       showToast('Invalid interval value.', 'error');
       return;
     }
 
-    if (!formData.durationMinutes || Number(formData.durationMinutes) <= 0) {
-      setValidationError('Reminder duration must be a positive number of minutes (greater than 0).');
+    if (!formData.durationMinutes || Number(formData.durationMinutes) <= 0 || Number(formData.durationMinutes) > 60) {
+      setValidationError('Reminder duration must be between 1 and 60 minutes.');
       showToast('Invalid reminder duration.', 'error');
       return;
     }
@@ -274,13 +274,14 @@ export const WaterPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
           <div className="space-y-2">
             <Input
-              type="number"
-              min={1}
-              max={720}
+              type="text"
+              inputMode="numeric"
+              maxLength={3}
               label="Interval (minutes)"
-              value={formData.intervalMinutes}
+              value={formData.intervalMinutes || ''}
               onChange={(e) =>
-                setFormData({ ...formData, intervalMinutes: Number(e.target.value) })
+                // Digits only; anything else typed or pasted is dropped
+                setFormData({ ...formData, intervalMinutes: Number(e.target.value.replace(/\D/g, '')) })
               }
               helperText="How often reminders trigger (e.g. 30, 45, 60, 90 mins)."
             />
@@ -304,13 +305,14 @@ export const WaterPage: React.FC = () => {
 
           <div className="space-y-2">
             <Input
-              type="number"
-              min={1}
-              max={60}
+              type="text"
+              inputMode="numeric"
+              maxLength={2}
               label="Reminder duration (minutes)"
-              value={formData.durationMinutes}
+              value={formData.durationMinutes || ''}
               onChange={(e) =>
-                setFormData({ ...formData, durationMinutes: Number(e.target.value) })
+                // Digits only; anything else typed or pasted is dropped
+                setFormData({ ...formData, durationMinutes: Number(e.target.value.replace(/\D/g, '')) })
               }
               helperText="Active banner duration for water break."
             />

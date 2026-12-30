@@ -196,20 +196,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const userId = user.id;
     const cacheStart = performance.now();
 
-    // 0. Reconcile any native delivered reminders from when app was killed/backgrounded
-    const initialTz = user.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
-    try {
-      await androidScheduler.reconcileDeliveredReminders(userId, user.created_at, initialTz);
-    } catch (rErr) {
-      console.warn('[AppContext] Startup native reconciliation warning:', rErr);
-    }
-
     // 1. Instant local cache load
     const wConfig = await storageEngine.loadWaterConfig(userId);
     const sConfig = await storageEngine.loadScreenBreakConfig(userId);
     const gSettings = await storageEngine.loadGeneralSettings(userId);
     const nSettings = await storageEngine.loadNotificationSettings(userId);
-    const pStateRaw = await pauseService.getPauseState(userId);
+    // Saved copy only: the background sync below applies the cloud value
+    const pStateRaw = await storageEngine.get<any>(pauseService.getScopedPauseKey(userId), null);
     const pState = pauseService.mapToPauseState(pStateRaw, Date.now());
     const isOnboarded = await storageEngine.getOnboardingStatus(userId);
 
@@ -225,7 +218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const todayScreenLogs: ScreenBreakLog[] = [];
 
     try {
-      const todayEvents = await reminderService.getTodayEvents(userId, userTz);
+      const todayEvents = await reminderService.getTodayEvents(userId, userTz, undefined, true);
       for (const ev of todayEvents) {
         if (ev.status === 'completed') {
           const evDate = new Date(ev.scheduled_at || ev.completed_at || ev.created_at || Date.now());
@@ -317,7 +310,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 3. Asynchronous background cross-device cloud synchronization
     (async () => {
       try {
+        // Pick up reminders delivered while the app was closed
+        await androidScheduler
+          .reconcileDeliveredReminders(userId, user.created_at, userTz)
+          .catch((rErr) => console.warn('[AppContext] Startup native reconciliation warning:', rErr));
+
         const syncResult = await syncService.syncUserAccount(userId);
+        await refreshTodayLogs(userId);
         if (syncResult && syncResult.success) {
           // Reconcile Water Configuration from Cloud
           if (syncResult.waterConfig) {
@@ -387,8 +386,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const cloud = syncResult.settings;
             if (cloud.theme) setGeneralSettingsState((prev) => ({ ...prev, theme: cloud.theme }));
             if (cloud.time_format) setGeneralSettingsState((prev) => ({ ...prev, timeFormat: cloud.time_format }));
-            if (cloud.notifications_enabled !== undefined) setNotificationSettingsState((prev) => ({ ...prev, enabled: cloud.notifications_enabled }));
-            if (cloud.sound_enabled !== undefined) setNotificationSettingsState((prev) => ({ ...prev, soundEnabled: cloud.sound_enabled }));
           } else if (gSettings) {
             await settingsService.updateSettings(userId, {
               theme: gSettings.theme,
@@ -463,6 +460,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[AppContext] Background cloud sync skipped/offline:', e);
       }
     })();
+  };
+
+  // Rebuild today's progress from the merged local + cloud records
+  const refreshTodayLogs = async (userId: string) => {
+    // Every caller has just synced or stored the new event, so read the local copy
+    const todayEvents = await reminderService.getTodayEvents(userId, undefined, undefined, true);
+    const newWaterLogs: WaterReminderLog[] = [];
+    const newScreenLogs: ScreenBreakLog[] = [];
+
+    for (const ev of todayEvents) {
+      if (ev.status !== 'completed') continue;
+      const evDate = new Date(ev.scheduled_at || ev.created_at || ev.completed_at || Date.now());
+      const timeStr = `${String(evDate.getHours()).padStart(2, '0')}:${String(evDate.getMinutes()).padStart(2, '0')}`;
+      const log = {
+        id: ev.id,
+        time: timeStr,
+        scheduledTimestamp: evDate.getTime(),
+        status: 'completed' as const,
+        completedAt: new Date(ev.completed_at || evDate).toISOString(),
+      };
+      if (ev.type === 'water') {
+        if (!newWaterLogs.some((l) => l.time === timeStr)) newWaterLogs.push(log);
+      } else if (!newScreenLogs.some((l) => l.time === timeStr)) {
+        newScreenLogs.push({ ...log, durationMinutes: screenBreakConfig.breakDurationMinutes || 5 });
+      }
+    }
+    setWaterLogs(newWaterLogs);
+    setScreenLogs(newScreenLogs);
   };
 
   const loginUser = async (user: UserProfile) => {
@@ -581,6 +606,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (document.visibilityState === 'visible' && currentUser?.id) {
         try {
           const syncRes = await syncService.syncUserAccount(currentUser.id);
+          await refreshTodayLogs(currentUser.id);
           if (syncRes && syncRes.success) {
             if (syncRes.waterConfig) {
               const mappedWater: WaterConfig = {
@@ -723,6 +749,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             console.log(`[AppContext] Flushed ${flushedCount} offline events to cloud on reconnect.`);
           }
           await syncService.syncUserAccount(currentUser.id);
+          await refreshTodayLogs(currentUser.id);
         }
       } catch (err) {
         console.warn('[AppContext] Failed to flush offline events on reconnect:', err);
@@ -750,7 +777,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const cat = data.type === 'screen' ? 'look_outside' : data.type;
         const activeUid = currentUser?.id || (await authService.getCurrentUser())?.id;
         if (activeUid) {
-          await reminderService.recordTriggered(activeUid, cat, data.slotId, data.scheduledAt);
+          await reminderService.recordDelivered(activeUid, cat, data.slotId, data.scheduledAt);
         }
       }
     );
@@ -797,40 +824,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const activeUserId = currentUser?.id || (await authService.getCurrentUser())?.id;
       if (activeUserId) {
         try {
-          const todayEvents = await reminderService.getTodayEvents(activeUserId);
-          const newWaterLogs: WaterReminderLog[] = [];
-          const newScreenLogs: ScreenBreakLog[] = [];
-
-          for (const ev of todayEvents) {
-            if (ev.status === 'completed') {
-              const evDate = new Date(ev.scheduled_at || ev.created_at || ev.completed_at || Date.now());
-              const timeStr = `${String(evDate.getHours()).padStart(2, '0')}:${String(evDate.getMinutes()).padStart(2, '0')}`;
-              if (ev.type === 'water') {
-                if (!newWaterLogs.some((l) => l.id === ev.id || l.time === timeStr)) {
-                  newWaterLogs.push({
-                    id: ev.id,
-                    time: timeStr,
-                    scheduledTimestamp: evDate.getTime(),
-                    status: 'completed',
-                    completedAt: new Date(ev.completed_at || evDate).toISOString(),
-                  });
-                }
-              } else if (ev.type === 'look_outside' || (ev.type as any) === 'screen') {
-                if (!newScreenLogs.some((l) => l.id === ev.id || l.time === timeStr)) {
-                  newScreenLogs.push({
-                    id: ev.id,
-                    time: timeStr,
-                    scheduledTimestamp: evDate.getTime(),
-                    durationMinutes: screenBreakConfig.breakDurationMinutes || 5,
-                    status: 'completed',
-                    completedAt: new Date(ev.completed_at || evDate).toISOString(),
-                  });
-                }
-              }
-            }
-          }
-          setWaterLogs(newWaterLogs);
-          setScreenLogs(newScreenLogs);
+          await refreshTodayLogs(activeUserId);
         } catch (_) {}
       }
     });
@@ -866,8 +860,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (payload.new && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE')) {
         console.log('[AppContext] Remote Water Config update received via Realtime:', payload.new);
         try {
-          const { config: latestCloudConfig } = await waterConfigService.getWaterConfig(userId);
-          const activeWater = latestCloudConfig || payload.new;
+          const activeWater = payload.new;
           if (activeWater) {
             const mappedWater: WaterConfig = {
               enabled: activeWater.enabled,
@@ -900,8 +893,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (payload.new && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE')) {
         console.log('[AppContext] Remote Look Outside Config update received via Realtime:', payload.new);
         try {
-          const { config: latestCloudConfig } = await lookOutsideConfigService.getLookOutsideConfig(userId);
-          const activeLook = latestCloudConfig || payload.new;
+          const activeLook = payload.new;
           if (activeLook) {
             const mappedScreen: ScreenBreakConfig = {
               enabled: activeLook.enabled,
@@ -931,13 +923,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (payload.new && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE')) {
         console.log('[AppContext] Remote Settings update received via Realtime:', payload.new);
         try {
-          const { settings: latestSettings } = await settingsService.getSettings(userId);
-          const cloud = latestSettings || payload.new;
+          const cloud = payload.new;
           if (cloud) {
             if (cloud.theme) setGeneralSettingsState((prev) => ({ ...prev, theme: cloud.theme }));
             if (cloud.time_format) setGeneralSettingsState((prev) => ({ ...prev, timeFormat: cloud.time_format }));
-            if (cloud.notifications_enabled !== undefined) setNotificationSettingsState((prev) => ({ ...prev, enabled: cloud.notifications_enabled }));
-            if (cloud.sound_enabled !== undefined) setNotificationSettingsState((prev) => ({ ...prev, soundEnabled: cloud.sound_enabled }));
           }
         } catch (err) {
           console.warn('[AppContext] Realtime settings reconciliation error:', err);
@@ -961,7 +950,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         if (ev.status === 'completed') {
-          const evDate = new Date(ev.completed_at || ev.scheduled_at);
+          const evDate = new Date(ev.scheduled_at || ev.completed_at || Date.now());
           const timeStr = `${String(evDate.getHours()).padStart(2, '0')}:${String(evDate.getMinutes()).padStart(2, '0')}`;
           if (ev.type === 'water') {
             setWaterLogs((prev) => {
@@ -1000,7 +989,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 5. Local Service Reminder Event Listener (handles locally completed/expired reminders)
     const unsubLocalEvents = reminderService.onReminderEvent((ev) => {
       if (ev.status === 'completed') {
-        const evDate = new Date(ev.completed_at || ev.scheduled_at || Date.now());
+        const evDate = new Date(ev.scheduled_at || ev.completed_at || Date.now());
         const timeStr = `${String(evDate.getHours()).padStart(2, '0')}:${String(evDate.getMinutes()).padStart(2, '0')}`;
         if (ev.type === 'water') {
           setWaterLogs((prev) => {
@@ -1599,6 +1588,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!reminderEngine.hasFired(waterSlot.id)) {
         const timer = reminderEngine.scheduleTimer(waterSlot.scheduledTimestamp, () => {
           reminderEngine.markFired(waterSlot.id);
+          reminderService.recordDelivered(
+            currentUser?.id || '', 'water', waterSlot.id,
+            new Date(waterSlot.scheduledTimestamp).toISOString()
+          );
           notificationEngine.sendWaterNotification({
             sound: notificationSettings.waterSound,
             soundEnabled: notificationSettings.soundEnabled,
@@ -1616,6 +1609,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!reminderEngine.hasFired(screenSlot.id)) {
         const timer = reminderEngine.scheduleTimer(screenSlot.scheduledTimestamp, () => {
           reminderEngine.markFired(screenSlot.id);
+          reminderService.recordDelivered(
+            currentUser?.id || '', 'look_outside', screenSlot.id,
+            new Date(screenSlot.scheduledTimestamp).toISOString()
+          );
           notificationEngine.sendScreenBreakNotification({
             sound: notificationSettings.lookOutsideSound,
             soundEnabled: notificationSettings.soundEnabled,
@@ -1664,7 +1661,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
                 for (const ev of todayEvents) {
                   if (ev.status === 'completed') {
-                    const evDate = new Date(ev.completed_at || ev.scheduled_at || ev.created_at || Date.now());
+                    const evDate = new Date(ev.scheduled_at || ev.completed_at || ev.created_at || Date.now());
                     const timeStr = `${String(evDate.getHours()).padStart(2, '0')}:${String(evDate.getMinutes()).padStart(2, '0')}`;
                     if (ev.type === 'water') {
                       if (!newWaterLogs.some((l) => l.id === ev.id)) {
@@ -1714,6 +1711,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const platform = detectPlatform();
     if (platform === 'web') return;
+    // Leave existing alarms alone until we know whether someone is signed in
+    if (authState === 'checking') return;
 
     // CRITICAL SECURITY & DATA ISOLATION GUARD:
     // Never schedule reminder alarms for unauthenticated / anonymous state
@@ -1726,7 +1725,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const currentUserId = currentUser.id;
     const isPaused = pauseService.isRemindersPaused(pauseState, Date.now());
 
-    if (isPaused || !notificationSettings.enabled) {
+    if ((isPaused && platform !== 'android') || !notificationSettings.enabled) {
       backgroundScheduler.cancelUserSchedule(currentUserId);
       return;
     }

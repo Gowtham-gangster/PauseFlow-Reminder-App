@@ -2,6 +2,8 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type { ScheduledNotification } from './types';
 import { reminderService, isDateOnOrAfterAccountCreation } from '../services/reminderService';
+import { supabase } from '../services/supabaseClient';
+import { SUPABASE_CONFIG } from '../config/supabase.config';
 
 // Native PauseFlow Android Plugin Interface
 export interface PauseFlowNativePluginInterface {
@@ -266,6 +268,24 @@ class AndroidSchedulerService {
     console.log(`[AndroidScheduler] Resuming reminders for user ${userId || 'anonymous'}...`);
   }
 
+  /** Random key that can only read this user's schedule; registered once while signed in. */
+  private getDeviceKey(userId: string): string {
+    // Outside the per-user cache prefix, so logging out does not mint a new one each time
+    const storageKey = `pauseflow:device_key:${userId}`;
+    let key = localStorage.getItem(storageKey);
+    if (!key) {
+      key = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(storageKey, key);
+    }
+    if (!localStorage.getItem(`${storageKey}:registered`)) {
+      (supabase as any).rpc('register_device_key', { p_key: key }).then(({ error }: { error: unknown }) => {
+        // Left unmarked on failure, so the next config sync tries again
+        if (!error) localStorage.setItem(`${storageKey}:registered`, '1');
+      });
+    }
+    return key;
+  }
+
   async syncUserScheduleConfig(userId: string, config: any): Promise<{ scheduledCount: number; error: string | null }> {
     await this.initChannels();
     if (!userId || userId === 'default_user' || userId === 'local_user') {
@@ -274,7 +294,18 @@ class AndroidSchedulerService {
     }
 
     try {
-      const res = await PauseFlowNative.updateUserScheduleConfig({ userId, config });
+      const res = await PauseFlowNative.updateUserScheduleConfig({
+        userId,
+        config: {
+          ...config,
+          // Lets the native side look for changes made on other devices while the app is closed
+          sync: {
+            url: SUPABASE_CONFIG.url,
+            apiKey: SUPABASE_CONFIG.anonKey,
+            deviceKey: this.getDeviceKey(userId),
+          },
+        },
+      });
       this.lastScheduledAt = Date.now();
       this.lastSchedulingResult = `Configured and scheduled ${res.scheduledCount} native alarms`;
       this.lastSchedulingError = null;
@@ -418,8 +449,8 @@ class AndroidSchedulerService {
                 targetUserId,
                 category,
                 item.eventId || `native-${ts}`,
-                new Date(ts).toISOString(),
-                new Date(scheduledTs).toISOString()
+                new Date(scheduledTs).toISOString(),
+                new Date(ts).toISOString()
               );
               reconciledCount++;
               console.log(`[PauseFlow][TRACE] stage=RECONCILED_EVENT eventId=${item.eventId} category=${category} userId=${targetUserId} status=completed`);

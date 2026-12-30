@@ -34,6 +34,13 @@ public class PauseFlowScheduleManager {
     private static final String TAG = "PauseFlowScheduleMgr";
 
     public static final String KEY_USER_CONFIG = "user_schedule_config";
+    private static final String KEY_LAST_SCHEDULED_AT = "last_scheduled_at";
+
+    // Book up to two weeks ahead, staying under Android's limit of 500 alarms per app
+    private static final int HORIZON_DAYS = 14;
+    private static final int MAX_ALARMS = 450;
+    // While reminders keep firing, extend the window this often
+    private static final long TOP_UP_INTERVAL_MS = 6L * 60 * 60 * 1000;
 
     public static String getUserConfigPrefsName(String userId) {
         if (userId == null || userId.trim().isEmpty() || "default_user".equals(userId) || "local_user".equals(userId)) {
@@ -180,6 +187,10 @@ public class PauseFlowScheduleManager {
      * entirely in native Java.
      */
     public static int scheduleRollingAlarms(Context context, String userId, int daysAhead) {
+        return scheduleRollingAlarms(context, userId, daysAhead, true);
+    }
+
+    private static synchronized int scheduleRollingAlarms(Context context, String userId, int daysAhead, boolean cancelFirst) {
         if (userId == null || userId.trim().isEmpty() || "default_user".equals(userId) || "local_user".equals(userId)) {
             Log.w(TAG, "[PauseFlow][SECURITY] Blocked scheduling for unauthenticated userId: " + userId);
             return 0;
@@ -197,8 +208,10 @@ public class PauseFlowScheduleManager {
             return 0;
         }
 
-        // Cancel previous alarms for this user before scheduling new ones
-        cancelAllAlarms(context, userId);
+        // After a settings change, drop the old alarms. A top-up leaves them in place
+        // (same request code replaces in place), so an interrupted run loses nothing.
+        if (cancelFirst) cancelAllAlarms(context, userId);
+        daysAhead = Math.max(daysAhead, HORIZON_DAYS);
 
         List<ScheduledAlarmItem> generatedAlarms = generateAlarmsFromConfig(userId, config, daysAhead, System.currentTimeMillis());
         long now = System.currentTimeMillis();
@@ -213,7 +226,7 @@ public class PauseFlowScheduleManager {
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault());
 
         for (ScheduledAlarmItem item : generatedAlarms) {
-            if (item.scheduledTimestamp >= now) {
+            if (item.scheduledTimestamp >= now && scheduledCount < MAX_ALARMS) {
                 int requestCode = (item.eventId.hashCode() & 0x7fffffff);
                 String triggerStr = sdf.format(new Date(item.scheduledTimestamp));
 
@@ -257,11 +270,13 @@ public class PauseFlowScheduleManager {
 
                 storedArray.put(item.toJSONObject());
                 scheduledCount++;
-                Log.i(TAG, "[PauseFlow][TRACE] stage=NATIVE_ALARM_REGISTERED eventId=" + item.eventId + " category=" + item.category + " trigger=" + triggerStr + " requestCode=" + requestCode);
             }
         }
 
-        prefs.edit().putString(PauseFlowNativePlugin.KEY_SCHEDULED_LIST, storedArray.toString()).commit();
+        prefs.edit()
+             .putString(PauseFlowNativePlugin.KEY_SCHEDULED_LIST, storedArray.toString())
+             .putLong(KEY_LAST_SCHEDULED_AT, now)
+             .commit();
         Log.i(TAG, "[PauseFlow][Schedule] Successfully scheduled " + scheduledCount + " native exact alarms for userId=" + userId + " (window=" + daysAhead + " days)");
         return scheduledCount;
     }
@@ -274,38 +289,16 @@ public class PauseFlowScheduleManager {
         if (userId == null || userId.trim().isEmpty() || "default_user".equals(userId) || "local_user".equals(userId)) {
             return;
         }
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String userSchedPrefsName = PauseFlowNativePlugin.getScheduledPrefsName(userId);
-                    if (userSchedPrefsName == null) return;
-
-                    SharedPreferences prefs = context.getSharedPreferences(userSchedPrefsName, Context.MODE_PRIVATE);
-                    String json = prefs.getString(PauseFlowNativePlugin.KEY_SCHEDULED_LIST, "[]");
-                    JSONArray array = new JSONArray(json);
-
-                    long now = System.currentTimeMillis();
-                    int futureCount = 0;
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject obj = array.getJSONObject(i);
-                        if (obj.optLong("scheduledTimestamp", 0) > now + 1000) {
-                            futureCount++;
-                        }
-                    }
-
-                    // If remaining future alarms fall below 30 alarms (approx 1-2 days), replenish 3-day rolling window
-                    Log.i(TAG, "[PauseFlow][Replenish] Future alarm check: " + futureCount + " alarms pending for user " + userId);
-                    if (futureCount < 30) {
-                        Log.i(TAG, "[PauseFlow][Replenish] Replenishing 72-hour rolling schedule natively for userId=" + userId);
-                        scheduleRollingAlarms(context, userId, 3);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "[PauseFlow][Replenish] Replenish schedule exception: " + e.getMessage());
-                }
+        try {
+            String prefsName = PauseFlowNativePlugin.getScheduledPrefsName(userId);
+            if (prefsName == null) return;
+            long last = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).getLong(KEY_LAST_SCHEDULED_AT, 0);
+            if (System.currentTimeMillis() - last >= TOP_UP_INTERVAL_MS) {
+                scheduleRollingAlarms(context, userId, HORIZON_DAYS, false);
             }
-        }).start();
+        } catch (Exception e) {
+            Log.w(TAG, "[PauseFlow][Replenish] Replenish schedule exception: " + e.getMessage());
+        }
     }
 
     /**
@@ -317,22 +310,11 @@ public class PauseFlowScheduleManager {
 
         try {
             // Pause state check
+            long pausedUntil = 0;
             JSONObject pauseObj = config.optJSONObject("pauseState");
             if (pauseObj != null && pauseObj.optBoolean("isPaused", false)) {
-                String pauseUntilStr = pauseObj.optString("pauseUntil", "");
-                if (!pauseUntilStr.isEmpty()) {
-                    try {
-                        SimpleDateFormat isoFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-                        isoFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
-                        Date pauseUntil = isoFormat.parse(pauseUntilStr);
-                        if (pauseUntil != null && pauseUntil.getTime() > baseTime) {
-                            Log.i(TAG, "[PauseFlow][Schedule] Reminders are currently paused until " + pauseUntilStr);
-                            return result;
-                        }
-                    } catch (Exception ignored) {}
-                } else {
-                    return result;
-                }
+                pausedUntil = parseIsoUtc(pauseObj.optString("pauseUntil", ""));
+                if (pausedUntil == 0) return result;
             }
 
             JSONObject waterObj = config.optJSONObject("waterConfig");
@@ -464,6 +446,9 @@ public class PauseFlowScheduleManager {
                     }
                 }
             }
+            for (int i = result.size() - 1; i >= 0; i--) {
+                if (result.get(i).scheduledTimestamp < pausedUntil) result.remove(i);
+            }
         } catch (Exception e) {
             Log.e(TAG, "[PauseFlow][Schedule] Alarm generation exception", e);
         }
@@ -567,6 +552,18 @@ public class PauseFlowScheduleManager {
             count++;
         }
         return count;
+    }
+
+    /** Reads "2026-12-29T17:30:00.000Z" or "...+00:00" (both UTC); 0 if unreadable. */
+    private static long parseIsoUtc(String value) {
+        if (value == null || value.length() < 19) return 0;
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+            fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+            return fmt.parse(value.substring(0, 19)).getTime();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private static Set<Integer> parseActiveDays(JSONArray daysArray) {

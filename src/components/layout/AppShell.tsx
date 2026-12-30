@@ -6,9 +6,6 @@ import { MobileNav } from './MobileNav';
 import { Dashboard } from '../Dashboard';
 import { WaterPage } from '../WaterPage';
 import { LookOutsidePage } from '../LookOutsidePage';
-import { StatisticsPage } from '../StatisticsPage';
-import { SettingsPage } from '../SettingsPage';
-import { ProfilePage } from '../ProfilePage';
 import { Onboarding } from '../Onboarding';
 import { PauseModal } from '../PauseModal';
 import { BreakModal } from '../BreakModal';
@@ -16,6 +13,11 @@ import { WaterBreakModal } from '../WaterBreakModal';
 import { CombinedBreakModal } from '../CombinedBreakModal';
 
 import { AuthContainer } from '../auth/AuthContainer';
+
+// Loaded on first visit so the app can open without them
+const StatisticsPage = React.lazy(() => import('../StatisticsPage').then((m) => ({ default: m.StatisticsPage })));
+const SettingsPage = React.lazy(() => import('../SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const ProfilePage = React.lazy(() => import('../ProfilePage').then((m) => ({ default: m.ProfilePage })));
 
 export const AppShell: React.FC = () => {
   const { activeTab, onboardingCompleted, authState, loginUser } = useApp();
@@ -59,9 +61,11 @@ export const AppShell: React.FC = () => {
           {activeTab === 'dashboard' && <Dashboard />}
           {activeTab === 'water' && <WaterPage />}
           {activeTab === 'screenbreak' && <LookOutsidePage />}
-          {activeTab === 'statistics' && <StatisticsPage />}
-          {activeTab === 'settings' && <SettingsPage />}
-          {activeTab === 'profile' && <ProfilePage />}
+          <React.Suspense fallback={null}>
+            {activeTab === 'statistics' && <StatisticsPage />}
+            {activeTab === 'settings' && <SettingsPage />}
+            {activeTab === 'profile' && <ProfilePage />}
+          </React.Suspense>
         </div>
       </main>
 

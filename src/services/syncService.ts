@@ -73,17 +73,12 @@ export class SyncService {
     }
 
     try {
-      // 1. Device Registration / Heartbeat
-      if (deviceInfo && deviceInfo.deviceId && deviceInfo.platform) {
-        await deviceService.registerDevice(
-          userId,
-          deviceInfo.deviceId,
-          deviceInfo.platform,
-          deviceInfo.deviceName
-        );
-      } else {
-        await deviceService.registerCurrentDevice(userId);
-      }
+      // 1. Device Registration / Heartbeat (not awaited: nothing below depends on it)
+      const registration =
+        deviceInfo?.deviceId && deviceInfo.platform
+          ? deviceService.registerDevice(userId, deviceInfo.deviceId, deviceInfo.platform, deviceInfo.deviceName)
+          : deviceService.registerCurrentDevice(userId);
+      Promise.resolve(registration).catch(() => {});
 
       // 2. Flush Pending Offline Events Queue (Batched)
       flushedCount = await reminderService.flushOfflineEvents(userId);
